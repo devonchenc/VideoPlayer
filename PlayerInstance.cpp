@@ -241,7 +241,7 @@ void CPlayerInstance::ProcessVideoFrames()
                 double diff = m_pendingVideoFrame->pts - m_lastFramePts.value();
                 if (diff < 0 || diff > TIMELINE_RESET_THRESHOLD_SECONDS)
                 {
-                    std::wstring str = std::format(L"Reseting master clock, last frame pts: {}, new frame pts: {}", m_lastFramePts.value(), m_pendingVideoFrame->pts);
+                    std::wstring str = std::format(L"Reseting master clock, last frame pts: {}, new frame pts: {}\n", m_lastFramePts.value(), m_pendingVideoFrame->pts);
                     OutputDebugStringW(str.c_str());
                     m_playbackEngine->UpdateMasterClock(m_pendingVideoFrame->pts);
                 }
