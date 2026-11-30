@@ -48,8 +48,8 @@ public:
     void PlayResume();
 
     bool TryGetVideoFrame(VideoFrame& frame);
-    double GetVideoClock() const;
-    void UpdateVideoClock(double pts);
+    double GetMasterClock() const;
+    void UpdateMasterClock(double pts);
     HANDLE GetVideoFrameEvent() const { return m_videoFrameEvent.get(); }
     HANDLE GetStateChangedEvent() const { return m_stateChangedEvent.get(); }
     PlaybackState GetPlaybackState() const { return m_playbackState; }
@@ -63,17 +63,17 @@ private:
     void VideoDecodeThread(std::stop_token stopToken);
     bool OpenInputStream(const std::string& url);
     bool OpenVideoDecoder();
-    bool DecodeVideoPacket(AVPacket* packet, std::stop_token stopToken);
+    bool DecodeVideoPacket(const AVPacket* packet, std::stop_token stopToken);
     bool ReceiveVideoFrames(std::stop_token stopToken);
     bool FlushVideoDecoder(std::stop_token stopToken);
     double NormalizeTimestamp(std::int64_t timestamp, AVRational timeBase) const;
-    void PauseVideoClock();
-    void ResumeVideoClock();
+    void PauseMasterClock();
+    void ResumeMasterClock();
 
     static int InterruptCallback(void* opaque);
     static void LogFFmpegError(const char* operation, int error);
     size_t GetMaxVideoFrameQueueSize() const;
-    bool ConvertFrameToBGRA(AVFrame* srcFrame, AVFrame* rgbFrame);
+    bool ConvertFrameToBGRA(const AVFrame* srcFrame, AVFrame* rgbFrame);
     AVPixelFormat FixDeprecatedPixelFormat(AVPixelFormat format, bool& isFullRange) const;
 
 private:
@@ -91,7 +91,7 @@ private:
     CBlockingQueue<PacketPtr> m_videoPacketQueue{ 60 };
     CBlockingQueue<VideoFrame> m_videoFrameQueue{ 30 };
 
-    std::mutex m_membersMutex;
+    mutable std::mutex m_membersMutex;
     std::jthread m_demuxThread;
     std::jthread m_videoDecodeThread;
     std::stop_source m_stopSource;

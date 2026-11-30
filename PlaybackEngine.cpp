@@ -11,11 +11,6 @@ namespace
     constexpr unsigned int MAX_RECONNECT_BACKOFF_EXPONENT = 4;
     constexpr size_t DEFAULT_VIDEO_FRAME_QUEUE_SIZE = 50;
     constexpr double DEFAULT_VIDEO_FRAME_RATE = 1.0 / 30.0;
-
-    bool IsValidTimestamp(double value)
-    {
-        return std::isfinite(value);
-    }
 }
 
 CPlaybackEngine::CPlaybackEngine()
@@ -31,23 +26,23 @@ bool CPlaybackEngine::Initialize()
 {
     Shutdown();
 
-    m_decodedFrame.reset(av_frame_alloc());
-    if (!m_decodedFrame)
-        return false;
-
     if (!m_videoFrameEvent)
     {
         m_videoFrameEvent.reset(CreateEvent(nullptr, TRUE, FALSE, nullptr));
         if (!m_videoFrameEvent)
-            return HRESULT_FROM_WIN32(GetLastError());
+            return false;
     }
 
     if (!m_stateChangedEvent)
     {
         m_stateChangedEvent.reset(CreateEvent(nullptr, FALSE, FALSE, nullptr));
         if (!m_stateChangedEvent)
-            return HRESULT_FROM_WIN32(GetLastError());
+            return false;
     }
+
+    m_decodedFrame.reset(av_frame_alloc());
+    if (!m_decodedFrame)
+        return false;
 
     m_videoPacketQueue.Reset();
     m_videoFrameQueue.Reset();
@@ -136,7 +131,7 @@ void CPlaybackEngine::PlayPause()
     }
     else
     {
-        PauseVideoClock();
+        PauseMasterClock();
     }
 
     m_playbackState = PlaybackState::Paused;
@@ -152,7 +147,7 @@ void CPlaybackEngine::PlayResume()
     }
     else
     {
-        ResumeVideoClock();
+        ResumeMasterClock();
     }
 
     m_playbackState = PlaybackState::Playing;
@@ -188,8 +183,7 @@ void CPlaybackEngine::DemuxThread(std::stop_token stopToken)
         m_playbackState = PlaybackState::Reconnecting;
 
         // Wait before reconnecting
-        const auto sessionDuration = std::chrono::steady_clock::now() - sessionStart;
-        if (sessionDuration >= std::chrono::seconds(MAX_DELAY_SECONDS))
+        if (std::chrono::steady_clock::now() - sessionStart >= std::chrono::seconds(MAX_DELAY_SECONDS))
             reconnectAttempt = 0;
 
         if (!WaitForReconnect(stopToken, reconnectAttempt++))
@@ -421,7 +415,10 @@ bool CPlaybackEngine::OpenVideoDecoder()
 
 /* static */ int CPlaybackEngine::InterruptCallback(void* opaque)
 {
-    std::stop_token* token = static_cast<std::stop_token*>(opaque);
+    if (!opaque)
+        return 0;
+
+    std::stop_source* token = static_cast<std::stop_source*>(opaque);
     return token->stop_requested() ? 1 : 0;
 }
 
@@ -433,7 +430,7 @@ void CPlaybackEngine::LogFFmpegError(const char* operation, int error)
     OutputDebugStringA(str.c_str());
 }
 
-bool CPlaybackEngine::DecodeVideoPacket(AVPacket* packet, std::stop_token stopToken)
+bool CPlaybackEngine::DecodeVideoPacket(const AVPacket* packet, std::stop_token stopToken)
 {
     int result = avcodec_send_packet(m_videoCodecContext.get(), packet);
     if (result == AVERROR(EAGAIN))
@@ -477,13 +474,13 @@ bool CPlaybackEngine::ReceiveVideoFrames(std::stop_token stopToken)
             return false;
 
         double pts = NormalizeTimestamp(m_decodedFrame->best_effort_timestamp, m_videoAVStream->time_base);
-        AVRational frameRate = av_guess_frame_rate(m_formatContext.get(), m_videoAVStream, m_decodedFrame.get());
+        const AVRational frameRate = av_guess_frame_rate(m_formatContext.get(), m_videoAVStream, m_decodedFrame.get());
 
         double frameDuration = DEFAULT_VIDEO_FRAME_RATE;
         if (frameRate.num > 0 && frameRate.den > 0)
             frameDuration = av_q2d(av_inv_q(frameRate));
 
-        if (!IsValidTimestamp(pts))
+        if (!std::isfinite(pts))
             pts = m_videoNextPtsValid ? m_videoNextPts : 0.0;
 
         m_videoNextPts = pts + frameDuration;
@@ -524,8 +521,10 @@ double CPlaybackEngine::NormalizeTimestamp(std::int64_t timestamp, AVRational ti
         return static_cast<double>(timestamp) * av_q2d(timeBase) - m_timestampOrigin;
 }
 
-double CPlaybackEngine::GetVideoClock() const
+double CPlaybackEngine::GetMasterClock() const
 {
+    std::lock_guard lock(m_membersMutex);
+
     if (!m_videoClockStarted)
         return 0.0;
 
@@ -537,18 +536,23 @@ double CPlaybackEngine::GetVideoClock() const
     return m_videoClockBasePts + elapsed;
 }
 
-void CPlaybackEngine::PauseVideoClock()
+void CPlaybackEngine::PauseMasterClock()
 {
+    std::lock_guard lock(m_membersMutex);
+
     if (!m_videoClockStarted || m_clockPaused)
         return;
 
-    m_pausedClock = GetVideoClock();
+    const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - m_videoClockBaseTime).count();
+    m_pausedClock = m_videoClockBasePts + elapsed;
     m_clockPaused = true;
 }
 
-void CPlaybackEngine::ResumeVideoClock()
+void CPlaybackEngine::ResumeMasterClock()
 {
-    if (!m_clockPaused)
+    std::lock_guard lock(m_membersMutex);
+
+    if (!m_videoClockStarted || !m_clockPaused)
         return;
 
     m_videoClockBasePts = m_pausedClock;
@@ -556,8 +560,10 @@ void CPlaybackEngine::ResumeVideoClock()
     m_clockPaused = false;
 }
 
-void CPlaybackEngine::UpdateVideoClock(double pts)
+void CPlaybackEngine::UpdateMasterClock(double pts)
 {
+    std::lock_guard lock(m_membersMutex);
+
     m_videoClockBasePts = pts;
     m_videoClockBaseTime = std::chrono::steady_clock::now();
     m_videoClockStarted = true;
@@ -596,7 +602,7 @@ size_t CPlaybackEngine::GetMaxVideoFrameQueueSize() const
     return std::max<size_t>(1, static_cast<size_t>(std::ceil(fps * bufferSeconds)));
 }
 
-bool CPlaybackEngine::ConvertFrameToBGRA(AVFrame* srcFrame, AVFrame* rgbFrame)
+bool CPlaybackEngine::ConvertFrameToBGRA(const AVFrame* srcFrame, AVFrame* rgbFrame)
 {
     if (!srcFrame || !rgbFrame)
         return false;

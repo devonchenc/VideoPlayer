@@ -51,7 +51,7 @@ private:
     void ProcessPendingCommands();
 
 private:
-    std::mutex m_mutex;
+    std::mutex m_membersMutex;
     std::thread m_renderThread;
     std::atomic<bool> m_running{ false };
 
@@ -61,12 +61,11 @@ private:
     HWND m_hwnd{ nullptr };
     RECT m_windowPos{};
     bool m_initialized{ false };
-    std::unique_ptr<IRenderer> m_renderer;
-    std::unique_ptr<CPlaybackEngine> m_playbackEngine;
-
-    std::optional<VideoFrame> m_pendingVideoFrame;
-
     HandlePtr m_commandEvent{ nullptr };
     HandlePtr m_stopEvent{ nullptr };
     HandlePtr m_renderTimer{ nullptr };
+    std::unique_ptr<IRenderer> m_renderer;
+    std::unique_ptr<CPlaybackEngine> m_playbackEngine;
+    std::optional<VideoFrame> m_pendingVideoFrame;
+    std::optional<double> m_lastFramePts;
 };

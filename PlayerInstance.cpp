@@ -7,7 +7,8 @@
 namespace
 {
     constexpr double EARLY_FRAME_THRESHOLD_SECONDS = 0.003;
-    constexpr double LATE_FRAME_THRESHOLD_SECONDS = 0.5;
+    constexpr double LATE_FRAME_THRESHOLD_SECONDS = 0.2;
+    constexpr double TIMELINE_RESET_THRESHOLD_SECONDS = 0.5;
 }
 
 CPlayerInstance::CPlayerInstance()
@@ -30,7 +31,7 @@ CPlayerInstance::~CPlayerInstance()
 
 HRESULT CPlayerInstance::Initialize(HWND parentWnd)
 {
-    std::lock_guard lock(m_mutex);
+    std::lock_guard lock(m_membersMutex);
 
     if (m_initialized)
         return S_OK;
@@ -88,7 +89,7 @@ HRESULT CPlayerInstance::Initialize(HWND parentWnd)
 
 HRESULT CPlayerInstance::SetWindowPos(RECT newWindowPos)
 {
-    std::lock_guard lock(m_mutex);
+    std::lock_guard lock(m_membersMutex);
 
     if (!m_initialized)
         return E_FAIL;
@@ -112,7 +113,7 @@ HRESULT CPlayerInstance::SetWindowPos(RECT newWindowPos)
 
 HRESULT CPlayerInstance::GetWindowPos(RECT* windowPos)
 {
-    std::lock_guard lock(m_mutex);
+    std::lock_guard lock(m_membersMutex);
 
     if (!m_initialized)
         return E_FAIL;
@@ -234,19 +235,30 @@ void CPlayerInstance::ProcessVideoFrames()
                 return;
 
             m_pendingVideoFrame = std::move(frame);
+
+            if (m_lastFramePts.has_value())
+            {
+                double diff = m_pendingVideoFrame->pts - m_lastFramePts.value();
+                if (diff < 0 || diff > TIMELINE_RESET_THRESHOLD_SECONDS)
+                {
+                    std::wstring str = std::format(L"Reseting master clock, last frame pts: {}, new frame pts: {}", m_lastFramePts.value(), m_pendingVideoFrame->pts);
+                    OutputDebugStringW(str.c_str());
+                    m_playbackEngine->UpdateMasterClock(m_pendingVideoFrame->pts);
+                }
+            }
         }
 
-        const double videoClock = m_playbackEngine->GetVideoClock();
+        const double videoClock = m_playbackEngine->GetMasterClock();
         const double difference = m_pendingVideoFrame->pts - videoClock;
 
-        // Frame is too early
         if (difference > EARLY_FRAME_THRESHOLD_SECONDS)
         {
+            // Frame is too early
             return;
         }
-        // Frame is too late
         else if (difference < -LATE_FRAME_THRESHOLD_SECONDS)
         {
+            // Frame is too late, drop it and continue to the next frame
             m_pendingVideoFrame.reset();
             continue;
         }
@@ -261,7 +273,8 @@ void CPlayerInstance::ProcessVideoFrames()
 
         m_renderer->Render();
 
-        m_playbackEngine->UpdateVideoClock(m_pendingVideoFrame->pts);
+        // Save the last frame pts to detect and handle abnormal pts jumps in the next iteration
+        m_lastFramePts = m_pendingVideoFrame->pts;
 
         // Frame has been submitted for rendering
         m_pendingVideoFrame.reset();
@@ -279,7 +292,7 @@ DWORD CPlayerInstance::CalculateNextWakeUpTimeout() const
     if (!m_pendingVideoFrame)
         return INFINITE;
 
-    const double difference = m_pendingVideoFrame->pts - m_playbackEngine->GetVideoClock();
+    const double difference = m_pendingVideoFrame->pts - m_playbackEngine->GetMasterClock();
     const double waitSeconds = difference - EARLY_FRAME_THRESHOLD_SECONDS;
     if (waitSeconds <= 0.0)
         return 0;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <condition_variable>
 #include <mutex>
 #include <queue>
@@ -10,7 +11,7 @@ class CBlockingQueue
 {
 public:
     explicit CBlockingQueue(std::size_t capacity)
-        : m_capacity(capacity)
+        : m_capacity(std::max<std::size_t>(1, capacity))
     {
     }
     ~CBlockingQueue() = default;
@@ -25,7 +26,7 @@ public:
     {
         {
             std::lock_guard lock(m_mutex);
-            m_capacity = capacity;
+            m_capacity = std::max<std::size_t>(1, capacity);
         }
 
         m_notFull.notify_all();
@@ -112,9 +113,13 @@ public:
 
     void Clear()
     {
-        std::queue<T> q;
-        std::lock_guard lock(m_mutex);
-        q.swap(m_queue);
+        {
+            std::queue<T> q;
+            std::lock_guard lock(m_mutex);
+            q.swap(m_queue);
+        }
+
+        m_notFull.notify_all();
     }
 
     void Close()
@@ -146,7 +151,7 @@ private:
     std::condition_variable_any m_notEmpty;
     std::condition_variable_any m_notFull;
     std::queue<T> m_queue;
-    std::size_t m_capacity{ 0 };
+    std::size_t m_capacity{ 1 };
     bool m_closed{ false };
     bool m_dropOldestWhenFull{ false };
 };
