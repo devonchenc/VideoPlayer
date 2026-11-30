@@ -9,20 +9,6 @@ extern "C"
 #include <libswscale/swscale.h>
 }
 
-enum class StreamType
-{
-    Live,
-    Recorded
-};
-
-enum class PlaybackState
-{
-    Playing,
-    Paused,
-    Stopped,
-    Reconnecting
-};
-
 struct HandleDeleter
 {
     void operator()(HANDLE handle) const

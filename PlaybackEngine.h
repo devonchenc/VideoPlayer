@@ -14,9 +14,18 @@
 #include "ResourceUtils.h"
 #include "BlockingQueue.h"
 
-struct PlayerConfig
+enum class StreamType
 {
-    std::chrono::milliseconds videoBufferDurationMs{ 1000 };
+    Live,
+    Recorded
+};
+
+enum class PlaybackState
+{
+    Playing,
+    Paused,
+    Stopped,
+    Reconnecting
 };
 
 enum class SessionResult
@@ -25,6 +34,11 @@ enum class SessionResult
     ConnectionLost,
     InitializationFailed,
     Stopped
+};
+
+struct PlayerConfig
+{
+    std::chrono::milliseconds videoBufferDurationMs{ 1000 };
 };
 
 class CPlaybackEngine
