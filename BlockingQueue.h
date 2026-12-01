@@ -99,18 +99,6 @@ public:
         m_notFull.notify_all();
     }
 
-    bool Empty() const
-    {
-        std::lock_guard lock(m_mutex);
-        return m_queue.empty();
-    }
-
-    std::size_t Size() const
-    {
-        std::lock_guard lock(m_mutex);
-        return m_queue.size();
-    }
-
     void Clear()
     {
         {
@@ -144,6 +132,24 @@ public:
 
         m_notEmpty.notify_all();
         m_notFull.notify_all();
+    }
+
+    bool Empty() const
+    {
+        std::lock_guard lock(m_mutex);
+        return m_queue.empty();
+    }
+
+    std::size_t Size() const
+    {
+        std::lock_guard lock(m_mutex);
+        return m_queue.size();
+    }
+
+    std::size_t Capacity() const
+    {
+        std::lock_guard lock(m_mutex);
+        return m_capacity;
     }
 
 private:
