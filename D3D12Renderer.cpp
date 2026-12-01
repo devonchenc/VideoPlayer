@@ -101,7 +101,7 @@ HRESULT CD3D12Renderer::Resize(UINT width, UINT height)
     return S_OK;
 }
 
-HRESULT CD3D12Renderer::UploadVideoFrame(AVFrame* frame)
+HRESULT CD3D12Renderer::UploadVideoFrame(const AVFrame* frame)
 {
     if (m_isMinimized)
         return S_OK;

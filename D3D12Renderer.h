@@ -31,7 +31,7 @@ class CD3D12Renderer : public IRenderer
 public:
     HRESULT Initialize(HWND hwnd) override;
     HRESULT Resize(UINT width, UINT height) override;
-    HRESULT UploadVideoFrame(AVFrame* frame) override;
+    HRESULT UploadVideoFrame(const AVFrame* frame) override;
     HRESULT Render() override;
     void Shutdown() override;
 

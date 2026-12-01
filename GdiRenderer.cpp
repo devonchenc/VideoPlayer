@@ -4,6 +4,7 @@
 namespace
 {
     constexpr int BGRA_BYTES_PER_PIXEL = 4;
+    constexpr DWORD BGRA_BITS_PER_PIXEL = 32;
 }
 
 HRESULT CGdiRenderer::Initialize(HWND hwnd)
@@ -35,7 +36,7 @@ HRESULT CGdiRenderer::Resize(UINT width, UINT height)
     return S_OK;
 }
 
-HRESULT CGdiRenderer::UploadVideoFrame(AVFrame* frame)
+HRESULT CGdiRenderer::UploadVideoFrame(const AVFrame* frame)
 {
     if (m_isMinimized)
         return S_OK;
@@ -105,7 +106,7 @@ HRESULT CGdiRenderer::Render()
     bmi.bmiHeader.biWidth = m_videoWidth;
     bmi.bmiHeader.biHeight = -static_cast<LONG>(m_videoHeight);
     bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biBitCount = BGRA_BITS_PER_PIXEL;
     bmi.bmiHeader.biCompression = BI_RGB;
     bmi.bmiHeader.biSizeImage = static_cast<DWORD>(m_videoBuffer.size());
 
