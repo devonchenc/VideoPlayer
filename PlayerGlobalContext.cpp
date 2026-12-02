@@ -1,9 +1,6 @@
 #include "PlayerGlobalContext.h"
 
-extern "C"
-{
-#include <libavformat/avformat.h>
-}
+#pragma comment(lib, "dxguid.lib")
 
 /* static */ CPlayerGlobalContext& CPlayerGlobalContext::GetInstance()
 {
@@ -39,6 +36,10 @@ HRESULT CPlayerGlobalContext::Initialize()
     if (FAILED(hr))
     {
         m_d3d12Available = false;
+    }
+    else
+    {
+        InitializeVideoDevice();
     }
 
     m_initialized = true;
@@ -157,4 +158,99 @@ HRESULT CPlayerGlobalContext::InitializeD3D12()
     m_d3d12Available = true;
 
     return hr;
+}
+
+HRESULT CPlayerGlobalContext::InitializeVideoDevice()
+{
+    HRESULT hr = m_device.As(&m_videoDevice);
+    if (FAILED(hr))
+        return hr;
+
+    return hr;
+}
+
+bool CPlayerGlobalContext::IsVideoDecodeSupported(AVCodecID codecId, int profile, int width, int height) const
+{
+    if (!m_videoDevice || width <= 0 || height <= 0)
+        return false;
+
+    D3D12_VIDEO_DECODE_CONFIGURATION configuration{};
+    configuration.BitstreamEncryption = D3D12_BITSTREAM_ENCRYPTION_TYPE_NONE;
+    configuration.InterlaceType = D3D12_VIDEO_FRAME_CODED_INTERLACE_TYPE_NONE;
+
+    DXGI_FORMAT decodeFormat = DXGI_FORMAT_UNKNOWN;
+
+    switch (codecId)
+    {
+    case AV_CODEC_ID_H264:
+    {
+        switch (profile)
+        {
+        case AV_PROFILE_UNKNOWN:
+        case AV_PROFILE_H264_BASELINE:
+        case AV_PROFILE_H264_CONSTRAINED_BASELINE:
+        case AV_PROFILE_H264_MAIN:
+        case AV_PROFILE_H264_EXTENDED:
+        case AV_PROFILE_H264_HIGH:
+            configuration.DecodeProfile = D3D12_VIDEO_DECODE_PROFILE_H264;
+            decodeFormat = DXGI_FORMAT_NV12;
+            break;
+        default:
+            // Unsupported H.264 profile
+            return false;
+        }
+        break;
+    }
+    case AV_CODEC_ID_HEVC:
+    {
+        switch (profile)
+        {
+        case AV_PROFILE_HEVC_MAIN:
+            configuration.DecodeProfile = D3D12_VIDEO_DECODE_PROFILE_HEVC_MAIN;
+            decodeFormat = DXGI_FORMAT_NV12;
+            break;
+        //case AV_PROFILE_HEVC_MAIN_10:
+        //    configuration.DecodeProfile = D3D12_VIDEO_DECODE_PROFILE_HEVC_MAIN10;
+        //    decodeFormat = DXGI_FORMAT_P010;
+        //    break;
+        default:
+            // Unsupported or unknown HEVC profile
+            return false;
+        }
+        break;
+    }
+    case AV_CODEC_ID_AV1:
+    {
+        switch (profile)
+        {
+        case AV_PROFILE_AV1_MAIN:
+            configuration.DecodeProfile = D3D12_VIDEO_DECODE_PROFILE_AV1_PROFILE0;
+            decodeFormat = DXGI_FORMAT_NV12;
+            break;
+        default:
+            return false;
+        }
+
+        break;
+    }
+    default:
+        return false;
+    }
+
+    D3D12_FEATURE_DATA_VIDEO_DECODE_SUPPORT support{};
+    support.NodeIndex = 0;
+    support.Configuration = configuration;
+    support.Width = static_cast<UINT>(width);
+    support.Height = static_cast<UINT>(height);
+    support.DecodeFormat = decodeFormat;
+
+    // Unknown frame rate and bitrate.
+    support.FrameRate = { 0, 1 };
+    support.BitRate = 0;
+
+    HRESULT hr = m_videoDevice->CheckFeatureSupport(D3D12_FEATURE_VIDEO_DECODE_SUPPORT, &support, sizeof(support));
+    if (FAILED(hr))
+        return false;
+
+    return (support.SupportFlags & D3D12_VIDEO_DECODE_SUPPORT_FLAG_SUPPORTED) != 0;
 }

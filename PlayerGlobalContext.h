@@ -5,6 +5,8 @@
 #include <wrl/client.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
+#include <d3d12video.h>
+#include "ResourceUtils.h"
 
 using Microsoft::WRL::ComPtr;
 
@@ -22,6 +24,8 @@ public:
     HRESULT Initialize();
     bool IsInitialized() const { return m_initialized; }
     bool IsD3D12Available() const { return m_d3d12Available; }
+    bool IsVideoDeviceAvailable() const { return m_videoDevice != nullptr; }
+    bool IsVideoDecodeSupported(AVCodecID codecId, int profile, int width, int height) const;
 
     ComPtr<IDXGIFactory6> GetFactory() const { return m_factory; }
     ComPtr<ID3D12Device> GetDevice() const { return m_device; }
@@ -36,6 +40,7 @@ private:
     static LRESULT CALLBACK PlayerWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
     HRESULT InitializeFFmpeg();
     HRESULT InitializeD3D12();
+    HRESULT InitializeVideoDevice();
 
 private:
     mutable std::mutex m_mutex;
@@ -46,4 +51,5 @@ private:
     ComPtr<IDXGIAdapter1> m_adapter;
     ComPtr<ID3D12Device> m_device;
     ComPtr<ID3D12CommandQueue> m_commandQueue;
+    ComPtr<ID3D12VideoDevice> m_videoDevice;
 };
