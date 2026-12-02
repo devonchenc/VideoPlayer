@@ -73,9 +73,12 @@ private:
     ComPtr<ID3D12Resource> m_videoTexture;
     ComPtr<ID3D12Resource> m_videoUploadBuffer;
     uint8_t* m_mappedVideoData{ nullptr };
-    D3D12_PLACED_SUBRESOURCE_FOOTPRINT m_videoFootprint{};
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT m_videoFootprints[2]{};
+    UINT m_videoNumRows[2]{};
+    UINT64 m_videoRowSizes[2]{};
     UINT64 m_videoUploadBufferSize{ 0 };
-    D3D12_CPU_DESCRIPTOR_HANDLE m_videoTextureSrvHandle{};
+    D3D12_CPU_DESCRIPTOR_HANDLE m_videoYSrvHandle{};
+    D3D12_CPU_DESCRIPTOR_HANDLE m_videoUVSrvHandle{};
 
     ComPtr<ID3D12CommandAllocator> m_uploadCommandAllocator;
     ComPtr<ID3D12GraphicsCommandList> m_uploadCommandList;

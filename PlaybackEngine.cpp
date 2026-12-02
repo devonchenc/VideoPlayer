@@ -466,11 +466,11 @@ bool CPlaybackEngine::ReceiveVideoFrames(std::stop_token stopToken)
             return false;
         }
 
-        FramePtr rgbFrame(av_frame_alloc());
-        if (!rgbFrame)
+        FramePtr nv12Frame(av_frame_alloc());
+        if (!nv12Frame)
             return false;
 
-        if (!ConvertFrameToBGRA(m_decodedFrame.get(), rgbFrame.get()))
+        if (!ConvertFrameToNV12(m_decodedFrame.get(), nv12Frame.get()))
             return false;
 
         double pts = NormalizeTimestamp(m_decodedFrame->best_effort_timestamp, m_videoAVStream->time_base);
@@ -486,7 +486,7 @@ bool CPlaybackEngine::ReceiveVideoFrames(std::stop_token stopToken)
         m_videoNextPts = pts + frameDuration;
         m_videoNextPtsValid = true;
 
-        if (!m_videoFrameQueue.Push(VideoFrame{ std::move(rgbFrame), pts }, stopToken))
+        if (!m_videoFrameQueue.Push(VideoFrame{ std::move(nv12Frame), pts }, stopToken))
             return false;
 
         SetEvent(m_videoFrameEvent.get());
@@ -602,10 +602,23 @@ size_t CPlaybackEngine::GetMaxVideoFrameQueueSize() const
     return std::max<size_t>(1, static_cast<size_t>(std::ceil(fps * bufferSeconds)));
 }
 
-bool CPlaybackEngine::ConvertFrameToBGRA(const AVFrame* srcFrame, AVFrame* rgbFrame)
+bool CPlaybackEngine::ConvertFrameToNV12(const AVFrame* srcFrame, AVFrame* nv12Frame)
 {
-    if (!srcFrame || !rgbFrame)
+    if (!srcFrame || !nv12Frame)
         return false;
+
+    // Already NV12: no conversion required
+    if (srcFrame->format == AV_PIX_FMT_NV12)
+    {
+        int result = av_frame_ref(nv12Frame, srcFrame);
+        if (result < 0)
+        {
+            OutputDebugString(L"Failed to set up a reference to the source frame.\n");
+            return false;
+        }
+
+        return true;
+    }
 
     if (srcFrame->width <= 0 || srcFrame->height <= 0)
         return false;
@@ -621,7 +634,7 @@ bool CPlaybackEngine::ConvertFrameToBGRA(const AVFrame* srcFrame, AVFrame* rgbFr
     AVPixelFormat fixedSrcFormat = FixDeprecatedPixelFormat(srcFormat, isFullRange);
 
     // Update SwsContext if the source properties have changed
-    SwsContext* newCtx = sws_getCachedContext(m_swsContext.get(), width, height, fixedSrcFormat, width, height, AV_PIX_FMT_BGRA, SWS_BILINEAR, nullptr, nullptr, nullptr);
+    SwsContext* newCtx = sws_getCachedContext(m_swsContext.get(), width, height, fixedSrcFormat, width, height, AV_PIX_FMT_NV12, SWS_BILINEAR, nullptr, nullptr, nullptr);
     if (newCtx != m_swsContext.get())
     {
         m_swsContext.release();
@@ -640,19 +653,19 @@ bool CPlaybackEngine::ConvertFrameToBGRA(const AVFrame* srcFrame, AVFrame* rgbFr
     }
 
     // Configure destination frame
-    rgbFrame->format = AV_PIX_FMT_BGRA;
-    rgbFrame->width = width;
-    rgbFrame->height = height;
+    nv12Frame->format = AV_PIX_FMT_NV12;
+    nv12Frame->width = width;
+    nv12Frame->height = height;
 
     // Allocate destination buffer
-    if (av_frame_get_buffer(rgbFrame, 0) < 0)
+    if (av_frame_get_buffer(nv12Frame, 0) < 0)
         return false;
 
     // Convert source frame to BGRA
-    const int outputHeight = sws_scale(m_swsContext.get(), srcFrame->data, srcFrame->linesize, 0, height, rgbFrame->data, rgbFrame->linesize);
+    const int outputHeight = sws_scale(m_swsContext.get(), srcFrame->data, srcFrame->linesize, 0, height, nv12Frame->data, nv12Frame->linesize);
     if (outputHeight != height)
     {
-        av_frame_unref(rgbFrame);
+        av_frame_unref(nv12Frame);
         return false;
     }
 

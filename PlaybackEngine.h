@@ -87,7 +87,7 @@ private:
     static int InterruptCallback(void* opaque);
     static void LogFFmpegError(const char* operation, int error);
     size_t GetMaxVideoFrameQueueSize() const;
-    bool ConvertFrameToBGRA(const AVFrame* srcFrame, AVFrame* rgbFrame);
+    bool ConvertFrameToNV12(const AVFrame* srcFrame, AVFrame* rgbFrame);
     AVPixelFormat FixDeprecatedPixelFormat(AVPixelFormat format, bool& isFullRange) const;
 
 private:

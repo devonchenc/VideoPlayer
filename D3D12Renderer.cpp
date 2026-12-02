@@ -8,8 +8,10 @@
 
 namespace
 {
-    constexpr int BGRA_BYTES_PER_PIXEL = 4;
-    constexpr DXGI_FORMAT BUFFER_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
+    constexpr DXGI_FORMAT VIDEO_TEXTURE_FORMAT = DXGI_FORMAT_NV12;
+    constexpr DXGI_FORMAT VIDEO_Y_SRV_FORMAT = DXGI_FORMAT_R8_UNORM;
+    constexpr DXGI_FORMAT VIDEO_UV_SRV_FORMAT = DXGI_FORMAT_R8G8_UNORM;
+    constexpr DXGI_FORMAT RENDER_TARGET_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
 }
 
 HRESULT CD3D12Renderer::Initialize(HWND hwnd)
@@ -86,7 +88,7 @@ HRESULT CD3D12Renderer::Resize(UINT width, UINT height)
         renderTarget.Reset();
 
     // Resize swap chain buffers
-    hr = m_swapChain->ResizeBuffers(FRAME_COUNT, width, height, BUFFER_FORMAT, 0);
+    hr = m_swapChain->ResizeBuffers(FRAME_COUNT, width, height, RENDER_TARGET_FORMAT, 0);
     if (FAILED(hr))
         return hr;
 
@@ -109,16 +111,11 @@ HRESULT CD3D12Renderer::UploadVideoFrame(const AVFrame* frame)
     if (!frame || !frame->data[0])
         return E_INVALIDARG;
 
-    if (frame->format != AV_PIX_FMT_BGRA)
+    if (frame->format != AV_PIX_FMT_NV12)
         return E_INVALIDARG;
 
     const UINT videoWidth = frame->width;
     const UINT videoHeight = frame->height;
-    const int srcStride = frame->linesize[0];
-    const UINT rowBytes = videoWidth * BGRA_BYTES_PER_PIXEL;
-
-    if (std::abs(srcStride) < static_cast<int>(rowBytes))
-        return E_INVALIDARG;
 
     if (!m_swapChain)
         return E_POINTER;
@@ -142,14 +139,27 @@ HRESULT CD3D12Renderer::UploadVideoFrame(const AVFrame* frame)
         if (FAILED(hr))
             return hr;
 
-        D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-        srvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-        srvDesc.Texture2D.MostDetailedMip = 0;
-        srvDesc.Texture2D.MipLevels = 1;
-        srvDesc.Format = BUFFER_FORMAT;
+        // Y Plane SRV
+        D3D12_SHADER_RESOURCE_VIEW_DESC ySrvDesc{};
+        ySrvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        ySrvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        ySrvDesc.Texture2D.MostDetailedMip = 0;
+        ySrvDesc.Texture2D.MipLevels = 1;
+        ySrvDesc.Texture2D.PlaneSlice = 0;
+        ySrvDesc.Format = VIDEO_Y_SRV_FORMAT;
 
-        m_device->CreateShaderResourceView(m_videoTexture.Get(), &srvDesc, m_videoTextureSrvHandle);
+        m_device->CreateShaderResourceView(m_videoTexture.Get(), &ySrvDesc, m_videoYSrvHandle);
+
+        // UV Plane SRV
+        D3D12_SHADER_RESOURCE_VIEW_DESC uvSrvDesc{};
+        uvSrvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        uvSrvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        uvSrvDesc.Texture2D.MostDetailedMip = 0;
+        uvSrvDesc.Texture2D.MipLevels = 1;
+        uvSrvDesc.Texture2D.PlaneSlice = 1;
+        uvSrvDesc.Format = VIDEO_UV_SRV_FORMAT;
+
+        m_device->CreateShaderResourceView(m_videoTexture.Get(), &uvSrvDesc, m_videoUVSrvHandle);
 
         m_videoWidth = videoWidth;
         m_videoHeight = videoHeight;
@@ -164,19 +174,20 @@ HRESULT CD3D12Renderer::UploadVideoFrame(const AVFrame* frame)
             return hr;
     }
 
-    const int dstStride = m_videoFootprint.Footprint.RowPitch;
-    if (srcStride > 0 && srcStride == dstStride)
+    for (UINT plane = 0; plane < 2; ++plane)
     {
-        memcpy_s(m_mappedVideoData, m_videoUploadBufferSize, frame->data[0], m_videoUploadBufferSize);
-    }
-    else
-    {
-        // Copy BGRA pixels row by row
-        for (UINT y = 0; y < videoHeight; ++y)
+        const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& footprint = m_videoFootprints[plane];
+
+        BYTE* dst = m_mappedVideoData + footprint.Offset;
+        const BYTE* src = frame->data[plane];
+
+        const UINT rowPitch = footprint.Footprint.RowPitch;
+        const UINT numRows = m_videoNumRows[plane];
+        const UINT64 rowSize = m_videoRowSizes[plane];
+
+        for (UINT row = 0; row < numRows; ++row)
         {
-            const uint8_t* src = frame->data[0] + y * srcStride;
-            uint8_t* dst = static_cast<uint8_t*>(m_mappedVideoData) + y * dstStride;
-            memcpy_s(dst, rowBytes, src, rowBytes);
+            memcpy(dst + row * rowPitch, src + row * frame->linesize[plane], static_cast<size_t>(rowSize));
         }
     }
 
@@ -377,7 +388,7 @@ HRESULT CD3D12Renderer::CreateSwapChain(HWND hwnd, UINT width, UINT height)
     DXGI_SWAP_CHAIN_DESC1 desc{};
     desc.Width = width;
     desc.Height = height;
-    desc.Format = BUFFER_FORMAT;
+    desc.Format = RENDER_TARGET_FORMAT;
     desc.Stereo = FALSE;
     desc.SampleDesc.Count = 1;
     desc.SampleDesc.Quality = 0;
@@ -437,7 +448,7 @@ HRESULT CD3D12Renderer::CreateRootSignature()
     // 1. Define SRV Descriptor Range
     D3D12_DESCRIPTOR_RANGE srvRange{};
     srvRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-    srvRange.NumDescriptors = 1;
+    srvRange.NumDescriptors = 2;
     srvRange.BaseShaderRegister = 0;
     srvRange.RegisterSpace = 0;
     srvRange.OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
@@ -560,7 +571,7 @@ HRESULT CD3D12Renderer::CreatePipelineState()
 
     // 8. Render Target
     psoDesc.NumRenderTargets = 1;
-    psoDesc.RTVFormats[0] = BUFFER_FORMAT;
+    psoDesc.RTVFormats[0] = RENDER_TARGET_FORMAT;
     psoDesc.DSVFormat = DXGI_FORMAT_UNKNOWN;
 
     // 9. Multisampling
@@ -604,15 +615,19 @@ HRESULT CD3D12Renderer::CreateVideoSrvHeap()
 {
     D3D12_DESCRIPTOR_HEAP_DESC desc{};
     desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-    desc.NumDescriptors = 1;
+    desc.NumDescriptors = 2;
     desc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
 
     HRESULT hr = m_device->CreateDescriptorHeap(&desc, IID_PPV_ARGS(&m_videoSrvHeap));
     if (FAILED(hr))
         return hr;
 
-    // Get CPU descriptor handle
-    m_videoTextureSrvHandle = m_videoSrvHeap->GetCPUDescriptorHandleForHeapStart();
+    // Get CPU descriptor handles
+    m_videoYSrvHandle = m_videoSrvHeap->GetCPUDescriptorHandleForHeapStart();
+
+    m_videoUVSrvHandle = m_videoYSrvHandle;
+    const UINT descriptorSize = m_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    m_videoUVSrvHandle.ptr += descriptorSize;
 
     return S_OK;
 }
@@ -639,7 +654,7 @@ HRESULT CD3D12Renderer::CreateVideoTexture(UINT width, UINT height)
     textureDesc.Height = height;
     textureDesc.DepthOrArraySize = 1;
     textureDesc.MipLevels = 1;
-    textureDesc.Format = BUFFER_FORMAT;
+    textureDesc.Format = VIDEO_TEXTURE_FORMAT;
     textureDesc.SampleDesc.Count = 1;
     textureDesc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
     textureDesc.Flags = D3D12_RESOURCE_FLAG_NONE;
@@ -652,7 +667,7 @@ HRESULT CD3D12Renderer::CreateVideoTexture(UINT width, UINT height)
         return hr;
 
     // Calculate the required upload buffer size and layout
-    m_device->GetCopyableFootprints(&textureDesc, 0, 1, 0, &m_videoFootprint, nullptr, nullptr, &m_videoUploadBufferSize);
+    m_device->GetCopyableFootprints(&textureDesc, 0, 2, 0, m_videoFootprints, m_videoNumRows, m_videoRowSizes, &m_videoUploadBufferSize);
 
     D3D12_HEAP_PROPERTIES uploadHeap{};
     uploadHeap.Type = D3D12_HEAP_TYPE_UPLOAD;
@@ -728,20 +743,23 @@ HRESULT CD3D12Renderer::CopyVideoPlanesToGpu()
         m_uploadCommandList->ResourceBarrier(1, &barrier);
     }
 
-    // Source: Upload Buffer
-    D3D12_TEXTURE_COPY_LOCATION srcLocation{};
-    srcLocation.pResource = m_videoUploadBuffer.Get();
-    srcLocation.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-    srcLocation.PlacedFootprint = m_videoFootprint;
+    // Copy upload buffer to texture
+    for (UINT plane = 0; plane < 2; ++plane)
+    {
+        // Source: Upload Buffer
+        D3D12_TEXTURE_COPY_LOCATION srcLocation{};
+        srcLocation.pResource = m_videoUploadBuffer.Get();
+        srcLocation.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        srcLocation.PlacedFootprint = m_videoFootprints[plane];
 
-    // Destination: Video Texture
-    D3D12_TEXTURE_COPY_LOCATION dstLocation{};
-    dstLocation.pResource = m_videoTexture.Get();
-    dstLocation.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-    dstLocation.SubresourceIndex = 0;
+        // Destination: Video Texture
+        D3D12_TEXTURE_COPY_LOCATION dstLocation{};
+        dstLocation.pResource = m_videoTexture.Get();
+        dstLocation.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        dstLocation.SubresourceIndex = plane;
 
-    // Copy Upload Buffer to Texture2D
-    m_uploadCommandList->CopyTextureRegion(&dstLocation, 0, 0, 0, &srcLocation, nullptr);
+        m_uploadCommandList->CopyTextureRegion(&dstLocation, 0, 0, 0, &srcLocation, nullptr);
+    }
 
     // Transition video texture to PIXEL_SHADER_RESOURCE
     barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
