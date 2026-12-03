@@ -18,6 +18,10 @@ using Microsoft::WRL::ComPtr;
 struct FrameContext
 {
     ComPtr<ID3D12CommandAllocator> commandAllocator;
+    ComPtr<ID3D12Resource> colorConversionBuffer;
+    uint8_t* mappedColorConversionData{ nullptr };
+    AVColorSpace colorSpace{ AVCOL_SPC_UNSPECIFIED };
+    AVColorRange colorRange{ AVCOL_RANGE_UNSPECIFIED };
     UINT64 fenceValue{ 0 };
 };
 
@@ -42,6 +46,8 @@ private:
     HRESULT CreateRenderTargetViews();
     HRESULT CreateRootSignature();
     HRESULT CreatePipelineState();
+    HRESULT CreateColorConversionBuffer();
+    HRESULT UpdateColorConversionConstants(UINT frameIndex, AVColorSpace colorSpace, AVColorRange colorRange);
     HRESULT CompileShader(const std::wstring& filename, const char* entryPoint, const char* target, ComPtr<ID3DBlob>& shaderBlob);
     HRESULT CreateVideoSrvHeap();
     HRESULT CreateVideoTexture(UINT width, UINT height);

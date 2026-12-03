@@ -406,10 +406,6 @@ bool CPlaybackEngine::OpenVideoDecoder()
         return false;
     }
 
-    // Initialize video frame queue capacity
-    const size_t maxQueueSize = GetMaxVideoFrameQueueSize();
-    m_videoFrameQueue.SetCapacity(maxQueueSize);
-
     return true;
 }
 
@@ -589,19 +585,6 @@ bool CPlaybackEngine::TryGetVideoFrame(VideoFrame& frame)
     return true;
 }
 
-size_t CPlaybackEngine::GetMaxVideoFrameQueueSize() const
-{
-    AVRational frameRate = av_guess_frame_rate(m_formatContext.get(), m_videoAVStream, nullptr);
-
-    if (frameRate.num <= 0 || frameRate.den <= 0)
-        return DEFAULT_VIDEO_FRAME_QUEUE_SIZE;
-
-    const double fps = av_q2d(frameRate);
-    const double bufferSeconds = std::chrono::duration<double>(m_config.videoBufferDurationMs).count();
-
-    return std::max<size_t>(1, static_cast<size_t>(std::ceil(fps * bufferSeconds)));
-}
-
 bool CPlaybackEngine::ConvertFrameToNV12(const AVFrame* srcFrame, AVFrame* nv12Frame)
 {
     if (!srcFrame || !nv12Frame)
@@ -661,9 +644,16 @@ bool CPlaybackEngine::ConvertFrameToNV12(const AVFrame* srcFrame, AVFrame* nv12F
     if (av_frame_get_buffer(nv12Frame, 0) < 0)
         return false;
 
-    // Convert source frame to BGRA
+    // Convert source frame to NV12
     const int outputHeight = sws_scale(m_swsContext.get(), srcFrame->data, srcFrame->linesize, 0, height, nv12Frame->data, nv12Frame->linesize);
     if (outputHeight != height)
+    {
+        av_frame_unref(nv12Frame);
+        return false;
+    }
+
+    result = av_frame_copy_props(nv12Frame, srcFrame);
+    if (result < 0)
     {
         av_frame_unref(nv12Frame);
         return false;

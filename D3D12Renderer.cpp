@@ -12,6 +12,45 @@ namespace
     constexpr DXGI_FORMAT VIDEO_Y_SRV_FORMAT = DXGI_FORMAT_R8_UNORM;
     constexpr DXGI_FORMAT VIDEO_UV_SRV_FORMAT = DXGI_FORMAT_R8G8_UNORM;
     constexpr DXGI_FORMAT RENDER_TARGET_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
+    constexpr UINT CONSTANT_BUFFER_SIZE = D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT;
+
+    struct ColorConversionConstants
+    {
+        std::array<float, 4> yuvScaleOffset;    // yOffset, yScale, uvOffset, uvScale
+        std::array<float, 4> matrixRow0;
+        std::array<float, 4> matrixRow1;
+        std::array<float, 4> matrixRow2;
+    };
+
+    bool GetYuvMatrixCoefficients(AVColorSpace colorSpace, float& kr, float& kb)
+    {
+        switch (colorSpace)
+        {
+        case AVCOL_SPC_BT709:
+            kr = 0.2126f;
+            kb = 0.0722f;
+            return true;
+        case AVCOL_SPC_BT470BG:
+        case AVCOL_SPC_SMPTE170M:
+            kr = 0.2990f;
+            kb = 0.1140f;
+            return true;
+        case AVCOL_SPC_BT2020_NCL:
+            kr = 0.2627f;
+            kb = 0.0593f;
+            return true;
+        case AVCOL_SPC_FCC:
+            kr = 0.30f;
+            kb = 0.11f;
+            return true;
+        case AVCOL_SPC_SMPTE240M:
+            kr = 0.2122f;
+            kb = 0.0865f;
+            return true;
+        default:
+            return false;
+        }
+    }
 }
 
 HRESULT CD3D12Renderer::Initialize(HWND hwnd)
@@ -39,6 +78,10 @@ HRESULT CD3D12Renderer::Initialize(HWND hwnd)
         return hr;
 
     hr = CreatePipelineState();
+    if (FAILED(hr))
+        return hr;
+
+    hr = CreateColorConversionBuffer();
     if (FAILED(hr))
         return hr;
 
@@ -120,12 +163,13 @@ HRESULT CD3D12Renderer::UploadVideoFrame(const AVFrame* frame)
     if (!m_swapChain)
         return E_POINTER;
 
+    const UINT backBufferIndex = m_swapChain->GetCurrentBackBufferIndex();
+    FrameContext& frameContext = m_frames[backBufferIndex];
+
     // Recreate resources if video size changes
     if (!m_videoTexture || m_videoWidth != videoWidth || m_videoHeight != videoHeight)
     {
         // Wait for previous GPU usage before releasing old textures
-        const UINT backBufferIndex = m_swapChain->GetCurrentBackBufferIndex();
-        FrameContext& frameContext = m_frames[backBufferIndex];
 
         HRESULT hr;
         if (frameContext.fenceValue != 0)
@@ -176,20 +220,28 @@ HRESULT CD3D12Renderer::UploadVideoFrame(const AVFrame* frame)
 
     for (UINT plane = 0; plane < 2; ++plane)
     {
-        const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& footprint = m_videoFootprints[plane];
-
-        BYTE* dst = m_mappedVideoData + footprint.Offset;
-        const BYTE* src = frame->data[plane];
-
-        const UINT rowPitch = footprint.Footprint.RowPitch;
+        uint8_t* dst = m_mappedVideoData + m_videoFootprints[plane].Offset;
+        const UINT dstStride = m_videoFootprints[plane].Footprint.RowPitch;
+        const uint8_t* src = frame->data[plane];
+        const int srcStride = frame->linesize[plane];
         const UINT numRows = m_videoNumRows[plane];
         const UINT64 rowSize = m_videoRowSizes[plane];
 
+        if (std::abs(srcStride) < static_cast<int>(rowSize))
+        {
+            OutputDebugString(L"Source stride is less than required row size.\n");
+            return E_FAIL;
+        }
+
         for (UINT row = 0; row < numRows; ++row)
         {
-            memcpy(dst + row * rowPitch, src + row * frame->linesize[plane], static_cast<size_t>(rowSize));
+            memcpy_s(dst + row * dstStride, dstStride, src + row * srcStride, static_cast<size_t>(rowSize));
         }
     }
+
+    hr = UpdateColorConversionConstants(backBufferIndex, frame->colorspace, frame->color_range);
+    if (FAILED(hr))
+        return hr;
 
     // Copy upload buffer to GPU texture
     return CopyVideoPlanesToGpu();
@@ -271,6 +323,8 @@ HRESULT CD3D12Renderer::Render()
 
     // 10. Bind SRV descriptor table
     m_renderCommandList->SetGraphicsRootDescriptorTable(0, m_videoSrvHeap->GetGPUDescriptorHandleForHeapStart());
+    // Bind color conversion constant
+    m_renderCommandList->SetGraphicsRootConstantBufferView(1, frame.colorConversionBuffer->GetGPUVirtualAddress());
 
     // 11. Draw fullscreen triangle
     m_renderCommandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -319,7 +373,19 @@ void CD3D12Renderer::Shutdown()
     m_fence.Reset();
 
     for (FrameContext& frame : m_frames)
+    {
         frame.commandAllocator.Reset();
+
+        if (frame.colorConversionBuffer)
+        {
+            if (frame.mappedColorConversionData)
+            {
+                frame.colorConversionBuffer->Unmap(0, nullptr);
+                frame.mappedColorConversionData = nullptr;
+            }
+            frame.colorConversionBuffer.Reset();
+        }
+    }
 
     for (ComPtr<ID3D12Resource>& target : m_renderTargets)
         target.Reset();
@@ -454,11 +520,17 @@ HRESULT CD3D12Renderer::CreateRootSignature()
     srvRange.OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
 
     // 2. Define Root Parameter
-    D3D12_ROOT_PARAMETER rootParameter{};
-    rootParameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    rootParameter.DescriptorTable.NumDescriptorRanges = 1;
-    rootParameter.DescriptorTable.pDescriptorRanges = &srvRange;
-    rootParameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    D3D12_ROOT_PARAMETER rootParameter[2]{};
+    // Parameter 0: SRV Descriptor Table (t0, t1)
+    rootParameter[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    rootParameter[0].DescriptorTable.NumDescriptorRanges = 1;
+    rootParameter[0].DescriptorTable.pDescriptorRanges = &srvRange;
+    rootParameter[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    // Parameter 1: Constant Buffer View (b0)
+    rootParameter[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+    rootParameter[1].Descriptor.ShaderRegister = 0;
+    rootParameter[1].Descriptor.RegisterSpace = 0;
+    rootParameter[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
     // 3. Define Static Sampler
     D3D12_STATIC_SAMPLER_DESC sampler{};
@@ -478,8 +550,8 @@ HRESULT CD3D12Renderer::CreateRootSignature()
 
     // 4. Define Root Signature
     D3D12_ROOT_SIGNATURE_DESC rootSignatureDesc{};
-    rootSignatureDesc.NumParameters = 1;
-    rootSignatureDesc.pParameters = &rootParameter;
+    rootSignatureDesc.NumParameters = 2;
+    rootSignatureDesc.pParameters = rootParameter;
     rootSignatureDesc.NumStaticSamplers = 1;
     rootSignatureDesc.pStaticSamplers = &sampler;
     rootSignatureDesc.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
@@ -585,6 +657,89 @@ HRESULT CD3D12Renderer::CreatePipelineState()
 
     // 11. Create PSO
     return m_device->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(&m_pipelineState));
+}
+
+HRESULT CD3D12Renderer::CreateColorConversionBuffer()
+{
+    for (UINT i = 0; i < FRAME_COUNT; i++)
+    {
+        D3D12_HEAP_PROPERTIES heapProps{};
+        heapProps.Type = D3D12_HEAP_TYPE_UPLOAD;
+
+        D3D12_RESOURCE_DESC bufferDesc{};
+        bufferDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        bufferDesc.Width = CONSTANT_BUFFER_SIZE;
+        bufferDesc.Height = 1;
+        bufferDesc.DepthOrArraySize = 1;
+        bufferDesc.MipLevels = 1;
+        bufferDesc.SampleDesc.Count = 1;
+        bufferDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+
+        HRESULT hr = m_device->CreateCommittedResource(&heapProps, D3D12_HEAP_FLAG_NONE, &bufferDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&m_frames[i].colorConversionBuffer));
+        if (FAILED(hr))
+            return hr;
+
+        D3D12_RANGE readRange{ 0, 0 };
+        hr = m_frames[i].colorConversionBuffer->Map(0, &readRange, reinterpret_cast<void**>(&m_frames[i].mappedColorConversionData));
+        if (FAILED(hr))
+            return hr;
+    }
+
+    return S_OK;
+}
+
+HRESULT CD3D12Renderer::UpdateColorConversionConstants(UINT frameIndex, AVColorSpace colorSpace, AVColorRange colorRange)
+{
+    if (colorSpace == AVCOL_SPC_UNSPECIFIED)
+        colorSpace = AVCOL_SPC_BT709;
+
+    if (colorRange == AVCOL_RANGE_UNSPECIFIED)
+        colorRange = AVCOL_RANGE_MPEG;
+
+    if (colorSpace == m_frames[frameIndex].colorSpace && colorRange == m_frames[frameIndex].colorRange)
+        return S_OK;
+
+    float kr;
+    float kb;
+    if (!GetYuvMatrixCoefficients(colorSpace, kr, kb))
+    {
+        OutputDebugString(L"Unsupported color space.\n");
+        return E_FAIL;
+    }
+
+    ColorConversionConstants constants{};
+
+    switch (colorRange)
+    {
+    case AVCOL_RANGE_MPEG:
+        // Limited range: Y [16, 235], UV [16, 240]
+        constants.yuvScaleOffset = { 16.0f / 255.0f, 255.0f / 219.0f, 128.0f / 255.0f, 255.0f / 224.0f };
+        break;
+    case AVCOL_RANGE_JPEG:
+        constants.yuvScaleOffset = { 0.0f, 1.0f, 128.0f / 255.0f, 1.0f };
+        break;
+    default:
+        OutputDebugString(L"Unsupported color range.\n");
+        return E_FAIL;
+    }
+
+    // Calculate YUV -> RGB matrix
+    const float kg = 1.0f - kr - kb;
+    const float rCr = 2.0f * (1.0f - kr);
+    const float gCb = -2.0f * kb * (1.0f - kb) / kg;
+    const float gCr = -2.0f * kr * (1.0f - kr) / kg;
+    const float bCb = 2.0f * (1.0f - kb);
+
+    constants.matrixRow0 = { 1.0f, 0.0f, rCr, 0.0f };
+    constants.matrixRow1 = { 1.0f, gCb, gCr, 0.0f };
+    constants.matrixRow2 = { 1.0f, bCb, 0.0f, 0.0f };
+
+    memcpy_s(m_frames[frameIndex].mappedColorConversionData, CONSTANT_BUFFER_SIZE, &constants, sizeof(constants));
+
+    m_frames[frameIndex].colorSpace = colorSpace;
+    m_frames[frameIndex].colorRange = colorRange;
+
+    return S_OK;
 }
 
 HRESULT CD3D12Renderer::CompileShader(const std::wstring& filename, const char* entryPoint, const char* target, ComPtr<ID3DBlob>& shaderBlob)

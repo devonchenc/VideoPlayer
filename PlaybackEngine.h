@@ -86,8 +86,7 @@ private:
 
     static int InterruptCallback(void* opaque);
     static void LogFFmpegError(const char* operation, int error);
-    size_t GetMaxVideoFrameQueueSize() const;
-    bool ConvertFrameToNV12(const AVFrame* srcFrame, AVFrame* rgbFrame);
+    bool ConvertFrameToNV12(const AVFrame* srcFrame, AVFrame* nv12Frame);
     AVPixelFormat FixDeprecatedPixelFormat(AVPixelFormat format, bool& isFullRange) const;
 
 private:
@@ -102,8 +101,8 @@ private:
     HandlePtr m_videoFrameEvent{ nullptr };
     HandlePtr m_stateChangedEvent{ nullptr };
 
-    CBlockingQueue<PacketPtr> m_videoPacketQueue{ 60 };
-    CBlockingQueue<VideoFrame> m_videoFrameQueue{ 30 };
+    CBlockingQueue<PacketPtr> m_videoPacketQueue{ 2 };
+    CBlockingQueue<VideoFrame> m_videoFrameQueue{ 2 };
 
     mutable std::mutex m_membersMutex;
     std::jthread m_demuxThread;
