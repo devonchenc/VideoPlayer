@@ -1,6 +1,8 @@
 #include "D3D12Renderer.h"
 
 #include <D3DCompiler.h>
+#include <dxgidebug.h>
+#include <libavutil/hwcontext_d3d12va.h>
 #include "PlayerGlobalContext.h"
 #include "ResourceUtils.h"
 
@@ -154,14 +156,27 @@ HRESULT CD3D12Renderer::UploadVideoFrame(const AVFrame* frame)
     if (!frame || !frame->data[0])
         return E_INVALIDARG;
 
-    if (frame->format != AV_PIX_FMT_NV12)
+    if (!m_swapChain)
+        return E_POINTER;
+
+    if (frame->format == AV_PIX_FMT_NV12)
+        return UploadSoftwareFrame(frame);
+    else if (frame->format == AV_PIX_FMT_D3D12)
+        return PrepareHardwareFrame(frame);
+    else
+    {
+        OutputDebugString(L"Unsupported pixel format.\n");
+        return E_FAIL;
+    }
+}
+
+HRESULT CD3D12Renderer::UploadSoftwareFrame(const AVFrame* frame)
+{
+    if (!frame || frame->format != AV_PIX_FMT_NV12)
         return E_INVALIDARG;
 
     const UINT videoWidth = frame->width;
     const UINT videoHeight = frame->height;
-
-    if (!m_swapChain)
-        return E_POINTER;
 
     const UINT backBufferIndex = m_swapChain->GetCurrentBackBufferIndex();
     FrameContext& frameContext = m_frames[backBufferIndex];
@@ -170,7 +185,6 @@ HRESULT CD3D12Renderer::UploadVideoFrame(const AVFrame* frame)
     if (!m_videoTexture || m_videoWidth != videoWidth || m_videoHeight != videoHeight)
     {
         // Wait for previous GPU usage before releasing old textures
-
         HRESULT hr;
         if (frameContext.fenceValue != 0)
         {
@@ -247,6 +261,56 @@ HRESULT CD3D12Renderer::UploadVideoFrame(const AVFrame* frame)
     return CopyVideoPlanesToGpu();
 }
 
+HRESULT CD3D12Renderer::PrepareHardwareFrame(const AVFrame* frame)
+{
+    if (!frame || frame->format != AV_PIX_FMT_D3D12)
+        return E_INVALIDARG;
+
+    AVD3D12VAFrame* hwFrame = reinterpret_cast<AVD3D12VAFrame*>(frame->data[0]);
+    if (!hwFrame || !hwFrame->texture)
+        return E_POINTER;
+
+    const D3D12_RESOURCE_DESC textureDesc = hwFrame->texture->GetDesc();
+    if (textureDesc.Format != DXGI_FORMAT_NV12)
+        return E_FAIL;
+
+    if (textureDesc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE)
+        return E_FAIL;
+
+    if (hwFrame->subresource_index < 0 || hwFrame->subresource_index >= textureDesc.DepthOrArraySize)
+        return E_FAIL;
+
+    // Wait for hardware decoding to complete
+    HRESULT hr;
+    if (hwFrame->sync_ctx.fence && hwFrame->sync_ctx.fence_value > 0)
+    {
+        hr = m_commandQueue->Wait(hwFrame->sync_ctx.fence, hwFrame->sync_ctx.fence_value);
+        if (FAILED(hr))
+            return hr;
+    }
+
+    FramePtr frameRef(av_frame_clone(frame));
+    if (!frameRef)
+        return E_OUTOFMEMORY;
+
+    m_videoWidth = frame->width;;
+    m_videoHeight = frame->height;
+
+    const UINT backBufferIndex = m_swapChain->GetCurrentBackBufferIndex();
+    FrameContext& frameContext = m_frames[backBufferIndex];
+
+    frameContext.hardwareTexture = hwFrame->texture;
+
+    // Keep the frame alive until Render() submits GPU commands
+    m_pendingHardwareFrame = std::move(frameRef);
+
+    hr = UpdateColorConversionConstants(backBufferIndex, frame->colorspace, frame->color_range);
+    if (FAILED(hr))
+        return hr;
+
+    return S_OK;
+}
+
 HRESULT CD3D12Renderer::Render()
 {
     if (m_isMinimized)
@@ -255,28 +319,36 @@ HRESULT CD3D12Renderer::Render()
     if (!m_swapChain || !m_pipelineState)
         return E_UNEXPECTED;
 
+    if (m_pendingHardwareFrame)
+        return RenderHardwareFrame();
+    else
+        return RenderSoftwareFrame();
+}
+
+HRESULT CD3D12Renderer::RenderSoftwareFrame()
+{
     if (!m_videoTexture)
         return S_FALSE;
 
     // 1. Get current back buffer
     const UINT backBufferIndex = m_swapChain->GetCurrentBackBufferIndex();
-    FrameContext& frame = m_frames[backBufferIndex];
+    FrameContext& frameContext = m_frames[backBufferIndex];
 
     HRESULT hr;
     // 2. Wait for previous rendering to complete
-    if (frame.fenceValue != 0)
+    if (frameContext.fenceValue != 0)
     {
-        hr = WaitForFence(frame.fenceValue);
+        hr = WaitForFence(frameContext.fenceValue);
         if (FAILED(hr))
             return hr;
     }
 
     // 3. Reset command allocator and command list
-    hr = frame.commandAllocator->Reset();
+    hr = frameContext.commandAllocator->Reset();
     if (FAILED(hr))
         return hr;
 
-    hr = m_renderCommandList->Reset(frame.commandAllocator.Get(), m_pipelineState.Get());
+    hr = m_renderCommandList->Reset(frameContext.commandAllocator.Get(), m_pipelineState.Get());
     if (FAILED(hr))
         return hr;
 
@@ -324,7 +396,7 @@ HRESULT CD3D12Renderer::Render()
     // 10. Bind SRV descriptor table
     m_renderCommandList->SetGraphicsRootDescriptorTable(0, m_videoSrvHeap->GetGPUDescriptorHandleForHeapStart());
     // Bind color conversion constant
-    m_renderCommandList->SetGraphicsRootConstantBufferView(1, frame.colorConversionBuffer->GetGPUVirtualAddress());
+    m_renderCommandList->SetGraphicsRootConstantBufferView(1, frameContext.colorConversionBuffer->GetGPUVirtualAddress());
 
     // 11. Draw fullscreen triangle
     m_renderCommandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -351,7 +423,160 @@ HRESULT CD3D12Renderer::Render()
     hr = m_swapChain->Present(1, 0);
 
     // 16. Signal GPU fence
-    frame.fenceValue = SignalGpu();
+    frameContext.fenceValue = SignalGpu();
+
+    return hr;
+}
+
+HRESULT CD3D12Renderer::RenderHardwareFrame()
+{
+    // 1. Get current back buffer
+    const UINT backBufferIndex = m_swapChain->GetCurrentBackBufferIndex();
+    FrameContext& frameContext = m_frames[backBufferIndex];
+
+    if (!frameContext.hardwareTexture)
+        return S_FALSE;
+
+    HRESULT hr;
+    // 2. Wait for previous rendering to complete
+    if (frameContext.fenceValue != 0)
+    {
+        hr = WaitForFence(frameContext.fenceValue);
+        if (FAILED(hr))
+            return hr;
+    }
+
+    // Safe to release previous hardware AVFrame
+    frameContext.hardwareFrame.reset();
+
+    // Y Plane SRV
+    D3D12_SHADER_RESOURCE_VIEW_DESC ySrvDesc{};
+    ySrvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    ySrvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    ySrvDesc.Texture2D.MostDetailedMip = 0;
+    ySrvDesc.Texture2D.MipLevels = 1;
+    ySrvDesc.Texture2D.PlaneSlice = 0;
+    ySrvDesc.Format = VIDEO_Y_SRV_FORMAT;
+
+    m_device->CreateShaderResourceView(frameContext.hardwareTexture, &ySrvDesc, m_videoYSrvHandle);
+
+    // UV Plane SRV
+    D3D12_SHADER_RESOURCE_VIEW_DESC uvSrvDesc{};
+    uvSrvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    uvSrvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    uvSrvDesc.Texture2D.MostDetailedMip = 0;
+    uvSrvDesc.Texture2D.MipLevels = 1;
+    uvSrvDesc.Texture2D.PlaneSlice = 1;
+    uvSrvDesc.Format = VIDEO_UV_SRV_FORMAT;
+
+    m_device->CreateShaderResourceView(frameContext.hardwareTexture, &uvSrvDesc, m_videoUVSrvHandle);
+
+    // 3. Reset command allocator and command list
+    hr = frameContext.commandAllocator->Reset();
+    if (FAILED(hr))
+        return hr;
+
+    hr = m_renderCommandList->Reset(frameContext.commandAllocator.Get(), m_pipelineState.Get());
+    if (FAILED(hr))
+        return hr;
+
+    {
+        D3D12_RESOURCE_BARRIER barrier{};
+        barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        barrier.Transition.pResource = frameContext.hardwareTexture;
+        barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
+        barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+
+        m_renderCommandList->ResourceBarrier(1, &barrier);
+    }
+
+    ComPtr<ID3D12Resource>& backBuffer = m_renderTargets[backBufferIndex];
+
+    // 4. Transition PRESENT -> RENDER_TARGET
+    D3D12_RESOURCE_BARRIER barrier{};
+    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier.Transition.pResource = backBuffer.Get();
+    barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
+    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+
+    m_renderCommandList->ResourceBarrier(1, &barrier);
+
+    // 5. Set render target
+    D3D12_CPU_DESCRIPTOR_HANDLE rtvHandle = m_rtvHeap->GetCPUDescriptorHandleForHeapStart();
+    rtvHandle.ptr += static_cast<SIZE_T>(backBufferIndex) * m_rtvDescriptorSize;
+    m_renderCommandList->OMSetRenderTargets(1, &rtvHandle, FALSE, nullptr);
+
+    // 6. Set viewport and scissor rect
+    D3D12_VIEWPORT viewport = CalculateViewport();
+    m_renderCommandList->RSSetViewports(1, &viewport);
+
+    D3D12_RECT scissorRect{};
+    scissorRect.left = 0;
+    scissorRect.top = 0;
+    scissorRect.right = static_cast<LONG>(m_windowWidth);
+    scissorRect.bottom = static_cast<LONG>(m_windowHeight);
+
+    m_renderCommandList->RSSetScissorRects(1, &scissorRect);
+
+    // 7. Clear render target
+    const float clearColor[] = { 0.0f, 0.0f, 0.0f, 1.0f };
+    m_renderCommandList->ClearRenderTargetView(rtvHandle, clearColor, 0, nullptr);
+
+    // 8. Bind pipeline and root signature
+    m_renderCommandList->SetGraphicsRootSignature(m_rootSignature.Get());
+    m_renderCommandList->SetPipelineState(m_pipelineState.Get());
+
+    // 9. Bind video SRV descriptor heap
+    ID3D12DescriptorHeap* descriptorHeaps[] = { m_videoSrvHeap.Get() };
+    m_renderCommandList->SetDescriptorHeaps(1, descriptorHeaps);
+
+    // 10. Bind SRV descriptor table
+    m_renderCommandList->SetGraphicsRootDescriptorTable(0, m_videoSrvHeap->GetGPUDescriptorHandleForHeapStart());
+    // Bind color conversion constant
+    m_renderCommandList->SetGraphicsRootConstantBufferView(1, frameContext.colorConversionBuffer->GetGPUVirtualAddress());
+
+    // 11. Draw fullscreen triangle
+    m_renderCommandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+
+    m_renderCommandList->DrawInstanced(3, 1, 0, 0);
+
+    // 12. Transition RENDER_TARGET -> PRESENT
+    barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
+
+    m_renderCommandList->ResourceBarrier(1, &barrier);
+
+    {
+        D3D12_RESOURCE_BARRIER barrier{};
+        barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        barrier.Transition.pResource = frameContext.hardwareTexture;
+        barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
+
+        m_renderCommandList->ResourceBarrier(1, &barrier);
+    }
+
+    // 13. Close command list
+    hr = m_renderCommandList->Close();
+    if (FAILED(hr))
+        return hr;
+
+    // 14. Execute command list
+    ID3D12CommandList* commandLists[] = { m_renderCommandList.Get() };
+
+    m_commandQueue->ExecuteCommandLists(1, commandLists);
+
+    // 15. Present
+    hr = m_swapChain->Present(1, 0);
+
+    // 16. Signal GPU fence
+    frameContext.fenceValue = SignalGpu();
+
+    // 17. Keep AVFrame alive
+    frameContext.hardwareFrame = std::move(m_pendingHardwareFrame);
 
     return hr;
 }
@@ -371,6 +596,9 @@ void CD3D12Renderer::Shutdown()
     m_uploadCommandAllocator.Reset();
     m_videoTexture.Reset();
     m_fence.Reset();
+    m_vertexShader.Reset();
+    m_pixelShader.Reset();
+    m_pendingHardwareFrame.reset();
 
     for (FrameContext& frame : m_frames)
     {
@@ -385,6 +613,8 @@ void CD3D12Renderer::Shutdown()
             }
             frame.colorConversionBuffer.Reset();
         }
+
+        frame.hardwareFrame.reset();
     }
 
     for (ComPtr<ID3D12Resource>& target : m_renderTargets)

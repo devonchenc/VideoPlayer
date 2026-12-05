@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <libavutil/hwcontext_d3d12va.h>
+#include "PlayerGlobalContext.h"
 
 namespace
 {
@@ -376,6 +378,144 @@ bool CPlaybackEngine::OpenInputStream(const std::string& url)
 
 bool CPlaybackEngine::OpenVideoDecoder()
 {
+    const AVCodecParameters* codecpar = m_videoAVStream->codecpar;
+    const AVCodec* codec = avcodec_find_decoder(codecpar->codec_id);
+    if (!codec)
+    {
+        OutputDebugString(L"Video decoder not found.\n");
+        return false;
+    }
+
+    // Check whether the decoder supports D3D12VA.
+    const AVCodecHWConfig* hwConfig = nullptr;
+
+    for (int i = 0; ; ++i)
+    {
+        hwConfig = avcodec_get_hw_config(codec, i);
+
+        if (!hwConfig)
+            break;
+
+        if (hwConfig->device_type == AV_HWDEVICE_TYPE_D3D12VA && hwConfig->pix_fmt == AV_PIX_FMT_D3D12 &&
+            (hwConfig->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX))
+        {
+            break;
+        }
+
+        hwConfig = nullptr;
+    }
+
+    if (!hwConfig)
+    {
+        OutputDebugString(L"D3D12VA is not supported by this decoder. Using software decoding.\n");
+        return OpenSoftwareVideoDecoder();
+    }
+
+    // Check D3D12 video decode capabilities first
+    CPlayerGlobalContext& context = CPlayerGlobalContext::GetInstance();
+    if (!context.IsVideoDecodeSupported(codecpar->codec_id, codecpar->profile, codecpar->width, codecpar->height))
+    {
+        OutputDebugString(L"D3D12 video decoding is not supported for the current stream. Using software decoding.\n");
+        return OpenSoftwareVideoDecoder();
+    }
+
+    // Use the existing D3D12 device
+    AVBufferRef* hwDeviceContext = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D12VA);
+    if (!hwDeviceContext)
+    {
+        OutputDebugString(L"Failed to allocate hardware device context.\n");
+        return OpenSoftwareVideoDecoder();
+    }
+
+    AVHWDeviceContext* deviceCtx = reinterpret_cast<AVHWDeviceContext*>(hwDeviceContext->data);
+    AVD3D12VADeviceContext* d3d12Ctx = reinterpret_cast<AVD3D12VADeviceContext*>(deviceCtx->hwctx);
+
+    deviceCtx->free = FreeD3D12VADeviceContext;
+    d3d12Ctx->device = context.GetDevice().Get();
+    d3d12Ctx->device->AddRef();
+
+    int result = av_hwdevice_ctx_init(hwDeviceContext);
+    if (result < 0)
+    {
+        OutputDebugString(L"Failed to initialize hardware device context.\n");
+        av_buffer_unref(&hwDeviceContext);
+        return OpenSoftwareVideoDecoder();
+    }
+
+    // Allocate hardware decoder context
+    AVCodecContext* raw = avcodec_alloc_context3(codec);
+    if (!raw)
+    {
+        av_buffer_unref(&hwDeviceContext);
+        return OpenSoftwareVideoDecoder();
+    }
+
+    m_videoCodecContext.reset(raw);
+
+    result = avcodec_parameters_to_context(m_videoCodecContext.get(), m_videoAVStream->codecpar);
+    if (result < 0)
+    {
+        LogFFmpegError("avcodec_parameters_to_context(video)", result);
+
+        av_buffer_unref(&hwDeviceContext);
+        m_videoCodecContext.reset();
+
+        return OpenSoftwareVideoDecoder();
+    }
+
+    // Configure hardware decoding
+    m_videoCodecContext->hw_device_ctx = av_buffer_ref(hwDeviceContext);
+    m_videoCodecContext->get_format = GetD3D12Format;
+    av_buffer_unref(&hwDeviceContext);
+
+    if (!m_videoCodecContext->hw_device_ctx)
+    {
+        m_videoCodecContext.reset();
+        return OpenSoftwareVideoDecoder();
+    }
+
+    // Open decoder
+    result = avcodec_open2(m_videoCodecContext.get(), codec, nullptr);
+    if (result < 0)
+    {
+        LogFFmpegError("avcodec_open2(D3D12VA)", result);
+
+        m_videoCodecContext.reset();
+
+        OutputDebugString(L"D3D12VA initialization failed. Falling back to software decoding.\n");
+        return OpenSoftwareVideoDecoder();
+    }
+
+    OutputDebugString(L"D3D12VA hardware decoding enabled.\n");
+
+    m_d3d12vaEnabled = true;
+
+    return true;
+}
+
+/* static */ AVPixelFormat CPlaybackEngine::GetD3D12Format(AVCodecContext* context, const AVPixelFormat* pixelFormats)
+{
+    for (const AVPixelFormat* p = pixelFormats; *p != AV_PIX_FMT_NONE; ++p)
+    {
+        if (*p == AV_PIX_FMT_D3D12)
+            return AV_PIX_FMT_D3D12;
+    }
+
+    return AV_PIX_FMT_NONE;
+}
+
+/* static */ void CPlaybackEngine::FreeD3D12VADeviceContext(AVHWDeviceContext* deviceCtx)
+{
+    AVD3D12VADeviceContext* d3d12Ctx = static_cast<AVD3D12VADeviceContext*>(deviceCtx->hwctx);
+    if (d3d12Ctx->device)
+    {
+        d3d12Ctx->device->Release();
+        d3d12Ctx->device = nullptr;
+    }
+}
+
+bool CPlaybackEngine::OpenSoftwareVideoDecoder()
+{
     const AVCodec* codec = avcodec_find_decoder(m_videoAVStream->codecpar->codec_id);
     if (!codec)
     {
@@ -409,6 +549,64 @@ bool CPlaybackEngine::OpenVideoDecoder()
     return true;
 }
 
+bool CPlaybackEngine::HandleVideoDecodeError(int error, const AVPacket* packet, std::stop_token stopToken)
+{
+    if (!ShouldFallbackToSoftware(error))
+        return false;
+
+    if (!FallbackToSoftwareDecoder())
+        return false;
+
+    // The new software decoder has no reference-frame history.
+    // Wait for the next keyframe before resuming decoding.
+    m_waitingForKeyFrame = true;
+
+    if (!(packet->flags & AV_PKT_FLAG_KEY))
+        return true;
+
+    // The current packet is a keyframe, so it can be decoded by the newly initialized software decoder
+    m_waitingForKeyFrame = false;
+
+    return DecodeVideoPacket(packet, stopToken);
+}
+
+bool CPlaybackEngine::ShouldFallbackToSoftware(int error) const
+{
+    if (!m_d3d12vaEnabled)
+        return false;
+
+    switch (error)
+    {
+    case AVERROR(EIO):
+    case AVERROR(ENODEV):
+    case AVERROR_EXTERNAL:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool CPlaybackEngine::FallbackToSoftwareDecoder()
+{
+    if (!m_d3d12vaEnabled)
+        return false;
+
+    OutputDebugString(L"D3D12VA decoding failed. Switching to software decoding.\n");
+
+    // Release the hardware decoder and its associated resources
+    m_videoCodecContext.reset();
+
+    m_d3d12vaEnabled = false;
+
+    if (!OpenSoftwareVideoDecoder())
+    {
+        OutputDebugString(L"Failed to initialize software video decoder.\n");
+        return false;
+    }
+
+    return true;
+}
+
 /* static */ int CPlaybackEngine::InterruptCallback(void* opaque)
 {
     if (!opaque)
@@ -428,11 +626,23 @@ void CPlaybackEngine::LogFFmpegError(const char* operation, int error)
 
 bool CPlaybackEngine::DecodeVideoPacket(const AVPacket* packet, std::stop_token stopToken)
 {
+    // Wait for the next keyframe after switching decoders.
+    if (m_waitingForKeyFrame)
+    {
+        if (!(packet->flags & AV_PKT_FLAG_KEY))
+            return true;
+
+        m_waitingForKeyFrame = false;
+    }
+
     int result = avcodec_send_packet(m_videoCodecContext.get(), packet);
     if (result == AVERROR(EAGAIN))
     {
-        if (!ReceiveVideoFrames(stopToken))
-            return false;
+        int receiveFrameResult = 0;
+        if (!ReceiveVideoFrames(stopToken, &receiveFrameResult))
+        {
+            return (receiveFrameResult < 0) ? HandleVideoDecodeError(receiveFrameResult, packet, stopToken) : false;
+        }
 
         result = avcodec_send_packet(m_videoCodecContext.get(), packet);
     }
@@ -443,10 +653,16 @@ bool CPlaybackEngine::DecodeVideoPacket(const AVPacket* packet, std::stop_token 
         return false;
     }
 
-    return ReceiveVideoFrames(stopToken);
+    int receiveFrameResult = 0;
+    if (!ReceiveVideoFrames(stopToken, &receiveFrameResult))
+    {
+        return (receiveFrameResult < 0) ? HandleVideoDecodeError(receiveFrameResult, packet, stopToken) : false;
+    }
+
+    return true;
 }
 
-bool CPlaybackEngine::ReceiveVideoFrames(std::stop_token stopToken)
+bool CPlaybackEngine::ReceiveVideoFrames(std::stop_token stopToken, int* receiveFrameResult)
 {
     while (true)
     {
@@ -459,6 +675,10 @@ bool CPlaybackEngine::ReceiveVideoFrames(std::stop_token stopToken)
         if (result < 0)
         {
             LogFFmpegError("avcodec_receive_frame(video)", result);
+
+            if (receiveFrameResult)
+                *receiveFrameResult = result;
+
             return false;
         }
 
@@ -466,8 +686,17 @@ bool CPlaybackEngine::ReceiveVideoFrames(std::stop_token stopToken)
         if (!nv12Frame)
             return false;
 
-        if (!ConvertFrameToNV12(m_decodedFrame.get(), nv12Frame.get()))
-            return false;
+        if (m_d3d12vaEnabled && m_decodedFrame->format == AV_PIX_FMT_D3D12)
+        {
+            // The decoded frame is already in D3D12 format, so directly move it to the NV12 frame for rendering
+            av_frame_move_ref(nv12Frame.get(), m_decodedFrame.get());
+        }
+        else
+        {
+            // Convert the decoded frame to NV12 format for rendering
+            if (!ConvertFrameToNV12(m_decodedFrame.get(), nv12Frame.get()))
+                return false;
+        }
 
         double pts = NormalizeTimestamp(m_decodedFrame->best_effort_timestamp, m_videoAVStream->time_base);
         const AVRational frameRate = av_guess_frame_rate(m_formatContext.get(), m_videoAVStream, m_decodedFrame.get());

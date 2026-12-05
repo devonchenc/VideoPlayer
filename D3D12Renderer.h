@@ -18,11 +18,16 @@ using Microsoft::WRL::ComPtr;
 struct FrameContext
 {
     ComPtr<ID3D12CommandAllocator> commandAllocator;
+    UINT64 fenceValue{ 0 };
+
+    // Keep the hardware frame alive while GPU is rendering it
+    FramePtr hardwareFrame{ nullptr };
+    ID3D12Resource* hardwareTexture{ nullptr };
+
     ComPtr<ID3D12Resource> colorConversionBuffer;
     uint8_t* mappedColorConversionData{ nullptr };
     AVColorSpace colorSpace{ AVCOL_SPC_UNSPECIFIED };
     AVColorRange colorRange{ AVCOL_RANGE_UNSPECIFIED };
-    UINT64 fenceValue{ 0 };
 };
 
 namespace
@@ -40,6 +45,10 @@ public:
     void Shutdown() override;
 
 private:
+    HRESULT UploadSoftwareFrame(const AVFrame* frame);
+    HRESULT PrepareHardwareFrame(const AVFrame* frame);
+    HRESULT RenderSoftwareFrame();
+    HRESULT RenderHardwareFrame();
     HRESULT CreateCommandObjects();
     HRESULT CreateFence();
     HRESULT CreateSwapChain(HWND hwnd, UINT width, UINT height);
@@ -98,4 +107,6 @@ private:
     ComPtr<ID3D12PipelineState> m_pipelineState;
     ComPtr<ID3DBlob> m_vertexShader;
     ComPtr<ID3DBlob> m_pixelShader;
+
+    FramePtr m_pendingHardwareFrame{ nullptr };
 };

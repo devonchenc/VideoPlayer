@@ -77,13 +77,19 @@ private:
     void VideoDecodeThread(std::stop_token stopToken);
     bool OpenInputStream(const std::string& url);
     bool OpenVideoDecoder();
+    bool OpenSoftwareVideoDecoder();
+    bool HandleVideoDecodeError(int error, const AVPacket* packet, std::stop_token stopToken);
+    bool FallbackToSoftwareDecoder();
+    bool ShouldFallbackToSoftware(int error) const;
     bool DecodeVideoPacket(const AVPacket* packet, std::stop_token stopToken);
-    bool ReceiveVideoFrames(std::stop_token stopToken);
+    bool ReceiveVideoFrames(std::stop_token stopToken, int* receiveFrameResult = nullptr);
     bool FlushVideoDecoder(std::stop_token stopToken);
     double NormalizeTimestamp(std::int64_t timestamp, AVRational timeBase) const;
     void PauseMasterClock();
     void ResumeMasterClock();
 
+    static AVPixelFormat GetD3D12Format(AVCodecContext* context, const AVPixelFormat* pixelFormats);
+    static void FreeD3D12VADeviceContext(AVHWDeviceContext* deviceCtx);
     static int InterruptCallback(void* opaque);
     static void LogFFmpegError(const char* operation, int error);
     bool ConvertFrameToNV12(const AVFrame* srcFrame, AVFrame* nv12Frame);
@@ -128,4 +134,7 @@ private:
     std::string m_url;
     StreamType m_streamType{ StreamType::Live };
     std::atomic<PlaybackState> m_playbackState{ PlaybackState::Stopped };
+
+    bool m_d3d12vaEnabled{ false };
+    bool m_waitingForKeyFrame{ false };
 };
