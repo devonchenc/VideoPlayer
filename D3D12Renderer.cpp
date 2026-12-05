@@ -289,6 +289,13 @@ HRESULT CD3D12Renderer::PrepareHardwareFrame(const AVFrame* frame)
             return hr;
     }
 
+    const UINT backBufferIndex = m_swapChain->GetCurrentBackBufferIndex();
+    FrameContext& frameContext = m_frames[backBufferIndex];
+
+    hr = UpdateColorConversionConstants(backBufferIndex, frame->colorspace, frame->color_range);
+    if (FAILED(hr))
+        return hr;
+
     FramePtr frameRef(av_frame_clone(frame));
     if (!frameRef)
         return E_OUTOFMEMORY;
@@ -296,17 +303,8 @@ HRESULT CD3D12Renderer::PrepareHardwareFrame(const AVFrame* frame)
     m_videoWidth = frame->width;;
     m_videoHeight = frame->height;
 
-    const UINT backBufferIndex = m_swapChain->GetCurrentBackBufferIndex();
-    FrameContext& frameContext = m_frames[backBufferIndex];
-
-    frameContext.hardwareTexture = hwFrame->texture;
-
     // Keep the frame alive until Render() submits GPU commands
     m_pendingHardwareFrame = std::move(frameRef);
-
-    hr = UpdateColorConversionConstants(backBufferIndex, frame->colorspace, frame->color_range);
-    if (FAILED(hr))
-        return hr;
 
     return S_OK;
 }
@@ -434,7 +432,8 @@ HRESULT CD3D12Renderer::RenderHardwareFrame()
     const UINT backBufferIndex = m_swapChain->GetCurrentBackBufferIndex();
     FrameContext& frameContext = m_frames[backBufferIndex];
 
-    if (!frameContext.hardwareTexture)
+    AVD3D12VAFrame* hwFrame = reinterpret_cast<AVD3D12VAFrame*>(m_pendingHardwareFrame->data[0]);
+    if (!hwFrame || !hwFrame->texture)
         return S_FALSE;
 
     HRESULT hr;
@@ -458,7 +457,7 @@ HRESULT CD3D12Renderer::RenderHardwareFrame()
     ySrvDesc.Texture2D.PlaneSlice = 0;
     ySrvDesc.Format = VIDEO_Y_SRV_FORMAT;
 
-    m_device->CreateShaderResourceView(frameContext.hardwareTexture, &ySrvDesc, m_videoYSrvHandle);
+    m_device->CreateShaderResourceView(hwFrame->texture, &ySrvDesc, m_videoYSrvHandle);
 
     // UV Plane SRV
     D3D12_SHADER_RESOURCE_VIEW_DESC uvSrvDesc{};
@@ -469,7 +468,7 @@ HRESULT CD3D12Renderer::RenderHardwareFrame()
     uvSrvDesc.Texture2D.PlaneSlice = 1;
     uvSrvDesc.Format = VIDEO_UV_SRV_FORMAT;
 
-    m_device->CreateShaderResourceView(frameContext.hardwareTexture, &uvSrvDesc, m_videoUVSrvHandle);
+    m_device->CreateShaderResourceView(hwFrame->texture, &uvSrvDesc, m_videoUVSrvHandle);
 
     // 3. Reset command allocator and command list
     hr = frameContext.commandAllocator->Reset();
@@ -483,7 +482,7 @@ HRESULT CD3D12Renderer::RenderHardwareFrame()
     {
         D3D12_RESOURCE_BARRIER barrier{};
         barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        barrier.Transition.pResource = frameContext.hardwareTexture;
+        barrier.Transition.pResource = hwFrame->texture;
         barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
         barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
         barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
@@ -551,7 +550,7 @@ HRESULT CD3D12Renderer::RenderHardwareFrame()
     {
         D3D12_RESOURCE_BARRIER barrier{};
         barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        barrier.Transition.pResource = frameContext.hardwareTexture;
+        barrier.Transition.pResource = hwFrame->texture;
         barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
         barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
         barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;

@@ -20,14 +20,13 @@ struct FrameContext
     ComPtr<ID3D12CommandAllocator> commandAllocator;
     UINT64 fenceValue{ 0 };
 
-    // Keep the hardware frame alive while GPU is rendering it
-    FramePtr hardwareFrame{ nullptr };
-    ID3D12Resource* hardwareTexture{ nullptr };
-
     ComPtr<ID3D12Resource> colorConversionBuffer;
     uint8_t* mappedColorConversionData{ nullptr };
     AVColorSpace colorSpace{ AVCOL_SPC_UNSPECIFIED };
     AVColorRange colorRange{ AVCOL_RANGE_UNSPECIFIED };
+
+    // Keep the hardware frame alive while GPU is rendering it
+    FramePtr hardwareFrame{ nullptr };
 };
 
 namespace

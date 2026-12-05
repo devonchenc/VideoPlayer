@@ -386,7 +386,7 @@ bool CPlaybackEngine::OpenVideoDecoder()
         return false;
     }
 
-    // Check whether the decoder supports D3D12VA.
+    // Check whether the decoder supports D3D12VA
     const AVCodecHWConfig* hwConfig = nullptr;
 
     for (int i = 0; ; ++i)
