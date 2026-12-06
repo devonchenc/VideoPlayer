@@ -1,7 +1,6 @@
 #include "D3D12Renderer.h"
 
 #include <D3DCompiler.h>
-#include <dxgidebug.h>
 #include <libavutil/hwcontext_d3d12va.h>
 #include "PlayerGlobalContext.h"
 #include "ResourceUtils.h"
@@ -303,7 +302,7 @@ HRESULT CD3D12Renderer::PrepareHardwareFrame(const AVFrame* frame)
     m_videoWidth = frame->width;;
     m_videoHeight = frame->height;
 
-    // Keep the frame alive until Render() submits GPU commands
+    // Retain the hardware frame until GPU has finished using its resources
     m_pendingHardwareFrame = std::move(frameRef);
 
     return S_OK;
@@ -339,9 +338,9 @@ HRESULT CD3D12Renderer::Render()
         return hr;
 
     if (m_pendingHardwareFrame)
-        hr = RenderHardwareFrame();
+        RenderHardwareFrame();
     else
-        hr = RenderSoftwareFrame();
+        RenderVideoFrame();
 
     if (FAILED(hr))
         return hr;
@@ -365,21 +364,11 @@ HRESULT CD3D12Renderer::Render()
     return hr;
 }
 
-HRESULT CD3D12Renderer::RenderSoftwareFrame()
-{
-    if (!m_videoTexture)
-        return S_FALSE;
-
-    RenderVideoFrame();
-
-    return S_OK;
-}
-
-HRESULT CD3D12Renderer::RenderHardwareFrame()
+void CD3D12Renderer::RenderHardwareFrame()
 {
     AVD3D12VAFrame* hwFrame = reinterpret_cast<AVD3D12VAFrame*>(m_pendingHardwareFrame->data[0]);
     if (!hwFrame || !hwFrame->texture)
-        return S_FALSE;
+        return;
 
     // Safe to release previous hardware AVFrame
     const UINT backBufferIndex = m_swapChain->GetCurrentBackBufferIndex();
@@ -427,8 +416,6 @@ HRESULT CD3D12Renderer::RenderHardwareFrame()
 
     // Keep AVFrame alive
     frameContext.hardwareFrame = std::move(m_pendingHardwareFrame);
-
-    return S_OK;
 }
 
 void CD3D12Renderer::Shutdown()

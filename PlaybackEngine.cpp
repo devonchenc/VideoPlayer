@@ -411,15 +411,20 @@ bool CPlaybackEngine::OpenVideoDecoder()
         return OpenSoftwareVideoDecoder();
     }
 
-    // Check D3D12 video decode capabilities first
     CPlayerGlobalContext& context = CPlayerGlobalContext::GetInstance();
+    if (!context.IsD3D12Available() || !context.IsVideoDeviceAvailable())
+    {
+        OutputDebugString(L"D3D12 video decoding is not available. Using software decoding.\n");
+        return OpenSoftwareVideoDecoder();
+    }
+
+    // Check D3D12 video decode capabilities
     if (!context.IsVideoDecodeSupported(codecpar->codec_id, codecpar->profile, codecpar->width, codecpar->height))
     {
         OutputDebugString(L"D3D12 video decoding is not supported for the current stream. Using software decoding.\n");
         return OpenSoftwareVideoDecoder();
     }
 
-    // Use the existing D3D12 device
     AVBufferRef* hwDeviceContext = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D12VA);
     if (!hwDeviceContext)
     {
@@ -452,7 +457,7 @@ bool CPlaybackEngine::OpenVideoDecoder()
 
     m_videoCodecContext.reset(raw);
 
-    result = avcodec_parameters_to_context(m_videoCodecContext.get(), m_videoAVStream->codecpar);
+    result = avcodec_parameters_to_context(m_videoCodecContext.get(), codecpar);
     if (result < 0)
     {
         LogFFmpegError("avcodec_parameters_to_context(video)", result);
@@ -557,14 +562,13 @@ bool CPlaybackEngine::HandleVideoDecodeError(int error, const AVPacket* packet, 
     if (!FallbackToSoftwareDecoder())
         return false;
 
-    // The new software decoder has no reference-frame history.
-    // Wait for the next keyframe before resuming decoding.
+    // Wait for the next keyframe before resuming decoding
     m_waitingForKeyFrame = true;
 
     if (!(packet->flags & AV_PKT_FLAG_KEY))
         return true;
 
-    // The current packet is a keyframe, so it can be decoded by the newly initialized software decoder
+    // Resume decoding from the keyframe
     m_waitingForKeyFrame = false;
 
     return DecodeVideoPacket(packet, stopToken);
@@ -626,7 +630,7 @@ void CPlaybackEngine::LogFFmpegError(const char* operation, int error)
 
 bool CPlaybackEngine::DecodeVideoPacket(const AVPacket* packet, std::stop_token stopToken)
 {
-    // Wait for the next keyframe after switching decoders.
+    // Wait for the next keyframe after switching decoders
     if (m_waitingForKeyFrame)
     {
         if (!(packet->flags & AV_PKT_FLAG_KEY))

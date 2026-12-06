@@ -46,8 +46,7 @@ public:
 private:
     HRESULT UploadSoftwareFrame(const AVFrame* frame);
     HRESULT PrepareHardwareFrame(const AVFrame* frame);
-    HRESULT RenderSoftwareFrame();
-    HRESULT RenderHardwareFrame();
+    void RenderHardwareFrame();
     void RenderVideoFrame();
     HRESULT CreateCommandObjects();
     HRESULT CreateFence();
