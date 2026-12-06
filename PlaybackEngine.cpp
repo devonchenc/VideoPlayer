@@ -635,14 +635,23 @@ bool CPlaybackEngine::DecodeVideoPacket(const AVPacket* packet, std::stop_token 
         m_waitingForKeyFrame = false;
     }
 
+    auto receiveFrames = [this, &packet, &stopToken]() -> bool
+        {
+            int result = 0;
+            if (ReceiveVideoFrames(stopToken, &result))
+                return true;
+
+            if (result < 0)
+                return HandleVideoDecodeError(result, packet, stopToken);
+
+            return false;
+        };
+
     int result = avcodec_send_packet(m_videoCodecContext.get(), packet);
     if (result == AVERROR(EAGAIN))
     {
-        int receiveFrameResult = 0;
-        if (!ReceiveVideoFrames(stopToken, &receiveFrameResult))
-        {
-            return (receiveFrameResult < 0) ? HandleVideoDecodeError(receiveFrameResult, packet, stopToken) : false;
-        }
+        if (!receiveFrames())
+            return false;
 
         result = avcodec_send_packet(m_videoCodecContext.get(), packet);
     }
@@ -653,13 +662,7 @@ bool CPlaybackEngine::DecodeVideoPacket(const AVPacket* packet, std::stop_token 
         return false;
     }
 
-    int receiveFrameResult = 0;
-    if (!ReceiveVideoFrames(stopToken, &receiveFrameResult))
-    {
-        return (receiveFrameResult < 0) ? HandleVideoDecodeError(receiveFrameResult, packet, stopToken) : false;
-    }
-
-    return true;
+    return receiveFrames();
 }
 
 bool CPlaybackEngine::ReceiveVideoFrames(std::stop_token stopToken, int* receiveFrameResult)
