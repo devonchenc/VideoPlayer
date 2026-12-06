@@ -48,6 +48,7 @@ private:
     HRESULT PrepareHardwareFrame(const AVFrame* frame);
     HRESULT RenderSoftwareFrame();
     HRESULT RenderHardwareFrame();
+    void RenderVideoFrame();
     HRESULT CreateCommandObjects();
     HRESULT CreateFence();
     HRESULT CreateSwapChain(HWND hwnd, UINT width, UINT height);
