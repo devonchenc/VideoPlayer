@@ -682,22 +682,6 @@ bool CPlaybackEngine::ReceiveVideoFrames(std::stop_token stopToken, int* receive
             return false;
         }
 
-        FramePtr nv12Frame(av_frame_alloc());
-        if (!nv12Frame)
-            return false;
-
-        if (m_d3d12vaEnabled && m_decodedFrame->format == AV_PIX_FMT_D3D12)
-        {
-            // The decoded frame is already in D3D12 format, so directly move it to the NV12 frame for rendering
-            av_frame_move_ref(nv12Frame.get(), m_decodedFrame.get());
-        }
-        else
-        {
-            // Convert the decoded frame to NV12 format for rendering
-            if (!ConvertFrameToNV12(m_decodedFrame.get(), nv12Frame.get()))
-                return false;
-        }
-
         double pts = NormalizeTimestamp(m_decodedFrame->best_effort_timestamp, m_videoAVStream->time_base);
         const AVRational frameRate = av_guess_frame_rate(m_formatContext.get(), m_videoAVStream, m_decodedFrame.get());
 
@@ -711,7 +695,23 @@ bool CPlaybackEngine::ReceiveVideoFrames(std::stop_token stopToken, int* receive
         m_videoNextPts = pts + frameDuration;
         m_videoNextPtsValid = true;
 
-        if (!m_videoFrameQueue.Push(VideoFrame{ std::move(nv12Frame), pts }, stopToken))
+        FramePtr videoFrame(av_frame_alloc());
+        if (!videoFrame)
+            return false;
+
+        if (m_d3d12vaEnabled && m_decodedFrame->format == AV_PIX_FMT_D3D12)
+        {
+            // The decoded frame is already in D3D12 format, so directly move it for rendering
+            av_frame_move_ref(videoFrame.get(), m_decodedFrame.get());
+        }
+        else
+        {
+            // Convert the decoded frame to NV12 format for rendering
+            if (!ConvertFrameToNV12(m_decodedFrame.get(), videoFrame.get()))
+                return false;
+        }
+
+        if (!m_videoFrameQueue.Push(VideoFrame{ std::move(videoFrame), pts }, stopToken))
             return false;
 
         SetEvent(m_videoFrameEvent.get());

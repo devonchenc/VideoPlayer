@@ -72,6 +72,6 @@ using SwsPtr = std::unique_ptr<SwsContext, SwsDeleter>;
 
 struct VideoFrame
 {
-    FramePtr frame;
+    FramePtr frame{ nullptr };
     double pts{ 0.0 };
 };
