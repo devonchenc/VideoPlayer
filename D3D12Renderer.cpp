@@ -352,7 +352,6 @@ HRESULT CD3D12Renderer::Render()
 
     // Execute command list
     ID3D12CommandList* commandLists[] = { m_renderCommandList.Get() };
-
     m_commandQueue->ExecuteCommandLists(1, commandLists);
 
     // Present
@@ -1056,7 +1055,6 @@ HRESULT CD3D12Renderer::CopyVideoPlanesToGpu()
         return hr;
 
     ID3D12CommandList* lists[] = { m_uploadCommandList.Get() };
-
     m_commandQueue->ExecuteCommandLists(1, lists);
 
     m_videoTexturesInShaderState = true;

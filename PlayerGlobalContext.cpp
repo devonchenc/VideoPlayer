@@ -209,10 +209,6 @@ bool CPlayerGlobalContext::IsVideoDecodeSupported(AVCodecID codecId, int profile
             configuration.DecodeProfile = D3D12_VIDEO_DECODE_PROFILE_HEVC_MAIN;
             decodeFormat = DXGI_FORMAT_NV12;
             break;
-            //case AV_PROFILE_HEVC_MAIN_10:
-            //    configuration.DecodeProfile = D3D12_VIDEO_DECODE_PROFILE_HEVC_MAIN10;
-            //    decodeFormat = DXGI_FORMAT_P010;
-            //    break;
         default:
             // Unsupported or unknown HEVC profile
             return false;
@@ -243,10 +239,8 @@ bool CPlayerGlobalContext::IsVideoDecodeSupported(AVCodecID codecId, int profile
     support.Width = static_cast<UINT>(width);
     support.Height = static_cast<UINT>(height);
     support.DecodeFormat = decodeFormat;
-
-    // Unknown frame rate and bitrate.
-    support.FrameRate = { 0, 1 };
-    support.BitRate = 0;
+    support.FrameRate = { 0, 1 };       // Ignore frame rate constraints during capability check
+    support.BitRate = 0;                // Ignore bit rate constraints during capability check
 
     HRESULT hr = m_videoDevice->CheckFeatureSupport(D3D12_FEATURE_VIDEO_DECODE_SUPPORT, &support, sizeof(support));
     if (FAILED(hr))

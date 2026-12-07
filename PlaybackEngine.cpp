@@ -491,7 +491,7 @@ bool CPlaybackEngine::OpenVideoDecoder()
         return OpenSoftwareVideoDecoder();
     }
 
-    OutputDebugString(L"D3D12VA hardware decoding enabled.\n");
+    OutputDebugString(L"D3D12VA hardware decoding is supported and enabled.\n");
 
     m_d3d12vaEnabled = true;
 
@@ -599,7 +599,6 @@ bool CPlaybackEngine::FallbackToSoftwareDecoder()
 
     // Release the hardware decoder and its associated resources
     m_videoCodecContext.reset();
-
     m_d3d12vaEnabled = false;
 
     if (!OpenSoftwareVideoDecoder())
@@ -662,6 +661,9 @@ bool CPlaybackEngine::DecodeVideoPacket(const AVPacket* packet, std::stop_token 
 
     if (result < 0)
     {
+        if (m_d3d12vaEnabled)
+            return HandleVideoDecodeError(result, packet, stopToken);
+
         LogFFmpegError("avcodec_send_packet(video)", result);
         return false;
     }
