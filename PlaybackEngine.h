@@ -88,8 +88,8 @@ private:
     void PauseMasterClock();
     void ResumeMasterClock();
 
-    static AVPixelFormat GetD3D12Format(AVCodecContext* context, const AVPixelFormat* pixelFormats);
-    static void FreeD3D12VADeviceContext(AVHWDeviceContext* deviceCtx);
+    static AVPixelFormat GetD3D11Format(AVCodecContext* context, const AVPixelFormat* pixelFormats);
+    static void FreeD3D11VADeviceContext(AVHWDeviceContext* deviceCtx);
     static int InterruptCallback(void* opaque);
     static void LogFFmpegError(const char* operation, int error);
     bool ConvertFrameToNV12(const AVFrame* srcFrame, AVFrame* nv12Frame);
@@ -135,6 +135,6 @@ private:
     StreamType m_streamType{ StreamType::Live };
     std::atomic<PlaybackState> m_playbackState{ PlaybackState::Stopped };
 
-    bool m_d3d12vaEnabled{ false };
+    bool m_d3d11vaEnabled{ false };
     bool m_waitingForKeyFrame{ false };
 };

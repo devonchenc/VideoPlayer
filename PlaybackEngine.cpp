@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include <libavutil/hwcontext_d3d12va.h>
+#include <libavutil/hwcontext_d3d11va.h>
 #include "PlayerGlobalContext.h"
 
 namespace
@@ -386,7 +386,7 @@ bool CPlaybackEngine::OpenVideoDecoder()
         return false;
     }
 
-    // Check whether the decoder supports D3D12VA
+    // Check whether the decoder supports D3D11VA
     const AVCodecHWConfig* hwConfig = nullptr;
 
     for (int i = 0; ; ++i)
@@ -396,7 +396,7 @@ bool CPlaybackEngine::OpenVideoDecoder()
         if (!hwConfig)
             break;
 
-        if (hwConfig->device_type == AV_HWDEVICE_TYPE_D3D12VA && hwConfig->pix_fmt == AV_PIX_FMT_D3D12 &&
+        if (hwConfig->device_type == AV_HWDEVICE_TYPE_D3D11VA && hwConfig->pix_fmt == AV_PIX_FMT_D3D11 &&
             (hwConfig->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX))
         {
             break;
@@ -407,37 +407,37 @@ bool CPlaybackEngine::OpenVideoDecoder()
 
     if (!hwConfig)
     {
-        OutputDebugString(L"D3D12VA is not supported by this decoder. Using software decoding.\n");
+        OutputDebugString(L"D3D11VA is not supported by this decoder. Using software decoding.\n");
         return OpenSoftwareVideoDecoder();
     }
 
     CPlayerGlobalContext& context = CPlayerGlobalContext::GetInstance();
-    if (!context.IsD3D12Available() || !context.IsVideoDeviceAvailable())
+    if (!context.IsD3D11Available() || !context.IsD3D11VideoDeviceAvailable())
     {
-        OutputDebugString(L"D3D12 video decoding is not available. Using software decoding.\n");
+        OutputDebugString(L"D3D11 video decoding is not available. Using software decoding.\n");
         return OpenSoftwareVideoDecoder();
     }
 
-    // Check D3D12 video decode capabilities
-    if (!context.IsVideoDecodeSupported(codecpar->codec_id, codecpar->profile, codecpar->width, codecpar->height))
+    // Check D3D11 video decode capabilities
+    if (!context.IsD3D11VideoDecodeSupported(codecpar->codec_id, codecpar->profile, codecpar->width, codecpar->height))
     {
-        OutputDebugString(L"D3D12 video decoding is not supported for the current stream. Using software decoding.\n");
+        OutputDebugString(L"D3D11 video decoding is not supported for the current stream. Using software decoding.\n");
         return OpenSoftwareVideoDecoder();
     }
 
-    AVBufferRef* hwDeviceContext = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D12VA);
+    AVBufferRef* hwDeviceContext = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D11VA);
     if (!hwDeviceContext)
     {
         OutputDebugString(L"Failed to allocate hardware device context.\n");
         return OpenSoftwareVideoDecoder();
     }
 
-    AVHWDeviceContext* deviceCtx = reinterpret_cast<AVHWDeviceContext*>(hwDeviceContext->data);
-    AVD3D12VADeviceContext* d3d12Ctx = reinterpret_cast<AVD3D12VADeviceContext*>(deviceCtx->hwctx);
+    AVHWDeviceContext* deviceContext = reinterpret_cast<AVHWDeviceContext*>(hwDeviceContext->data);
+    AVD3D11VADeviceContext* d3d11Context = reinterpret_cast<AVD3D11VADeviceContext*>(deviceContext->hwctx);
 
-    deviceCtx->free = FreeD3D12VADeviceContext;
-    d3d12Ctx->device = context.GetDevice().Get();
-    d3d12Ctx->device->AddRef();
+    deviceContext->free = FreeD3D11VADeviceContext;
+    d3d11Context->device = context.GetD3D11Device().Get();
+    d3d11Context->device->AddRef();
 
     int result = av_hwdevice_ctx_init(hwDeviceContext);
     if (result < 0)
@@ -470,7 +470,7 @@ bool CPlaybackEngine::OpenVideoDecoder()
 
     // Configure hardware decoding
     m_videoCodecContext->hw_device_ctx = av_buffer_ref(hwDeviceContext);
-    m_videoCodecContext->get_format = GetD3D12Format;
+    m_videoCodecContext->get_format = GetD3D11Format;
     av_buffer_unref(&hwDeviceContext);
 
     if (!m_videoCodecContext->hw_device_ctx)
@@ -483,40 +483,19 @@ bool CPlaybackEngine::OpenVideoDecoder()
     result = avcodec_open2(m_videoCodecContext.get(), codec, nullptr);
     if (result < 0)
     {
-        LogFFmpegError("avcodec_open2(D3D12VA)", result);
+        LogFFmpegError("avcodec_open2(D3D11VA)", result);
 
         m_videoCodecContext.reset();
 
-        OutputDebugString(L"D3D12VA initialization failed. Falling back to software decoding.\n");
+        OutputDebugString(L"D3D11VA initialization failed. Falling back to software decoding.\n");
         return OpenSoftwareVideoDecoder();
     }
 
-    OutputDebugString(L"D3D12VA hardware decoding is supported and enabled.\n");
+    OutputDebugString(L"D3D11VA hardware decoding is supported and enabled.\n");
 
-    m_d3d12vaEnabled = true;
+    m_d3d11vaEnabled = true;
 
     return true;
-}
-
-/* static */ AVPixelFormat CPlaybackEngine::GetD3D12Format(AVCodecContext* context, const AVPixelFormat* pixelFormats)
-{
-    for (const AVPixelFormat* p = pixelFormats; *p != AV_PIX_FMT_NONE; ++p)
-    {
-        if (*p == AV_PIX_FMT_D3D12)
-            return AV_PIX_FMT_D3D12;
-    }
-
-    return AV_PIX_FMT_NONE;
-}
-
-/* static */ void CPlaybackEngine::FreeD3D12VADeviceContext(AVHWDeviceContext* deviceCtx)
-{
-    AVD3D12VADeviceContext* d3d12Ctx = static_cast<AVD3D12VADeviceContext*>(deviceCtx->hwctx);
-    if (d3d12Ctx->device)
-    {
-        d3d12Ctx->device->Release();
-        d3d12Ctx->device = nullptr;
-    }
 }
 
 bool CPlaybackEngine::OpenSoftwareVideoDecoder()
@@ -576,7 +555,7 @@ bool CPlaybackEngine::HandleVideoDecodeError(int error, const AVPacket* packet, 
 
 bool CPlaybackEngine::ShouldFallbackToSoftware(int error) const
 {
-    if (!m_d3d12vaEnabled)
+    if (!m_d3d11vaEnabled)
         return false;
 
     switch (error)
@@ -592,14 +571,14 @@ bool CPlaybackEngine::ShouldFallbackToSoftware(int error) const
 
 bool CPlaybackEngine::FallbackToSoftwareDecoder()
 {
-    if (!m_d3d12vaEnabled)
+    if (!m_d3d11vaEnabled)
         return false;
 
-    OutputDebugString(L"D3D12VA decoding failed. Switching to software decoding.\n");
+    OutputDebugString(L"D3D11VA decoding failed. Switching to software decoding.\n");
 
     // Release the hardware decoder and its associated resources
     m_videoCodecContext.reset();
-    m_d3d12vaEnabled = false;
+    m_d3d11vaEnabled = false;
 
     if (!OpenSoftwareVideoDecoder())
     {
@@ -608,6 +587,27 @@ bool CPlaybackEngine::FallbackToSoftwareDecoder()
     }
 
     return true;
+}
+
+/* static */ AVPixelFormat CPlaybackEngine::GetD3D11Format(AVCodecContext* context, const AVPixelFormat* pixelFormats)
+{
+    for (const AVPixelFormat* p = pixelFormats; *p != AV_PIX_FMT_NONE; ++p)
+    {
+        if (*p == AV_PIX_FMT_D3D11)
+            return AV_PIX_FMT_D3D11;
+    }
+
+    return AV_PIX_FMT_NONE;
+}
+
+/* static */ void CPlaybackEngine::FreeD3D11VADeviceContext(AVHWDeviceContext* deviceCtx)
+{
+    AVD3D11VADeviceContext* d3d11Context = static_cast<AVD3D11VADeviceContext*>(deviceCtx->hwctx);
+    if (d3d11Context->device)
+    {
+        d3d11Context->device->Release();
+        d3d11Context->device = nullptr;
+    }
 }
 
 /* static */ int CPlaybackEngine::InterruptCallback(void* opaque)
@@ -619,7 +619,7 @@ bool CPlaybackEngine::FallbackToSoftwareDecoder()
     return token->stop_requested() ? 1 : 0;
 }
 
-void CPlaybackEngine::LogFFmpegError(const char* operation, int error)
+/* static */ void CPlaybackEngine::LogFFmpegError(const char* operation, int error)
 {
     char buffer[AV_ERROR_MAX_STRING_SIZE]{};
     av_strerror(error, buffer, sizeof(buffer));
@@ -661,7 +661,7 @@ bool CPlaybackEngine::DecodeVideoPacket(const AVPacket* packet, std::stop_token 
 
     if (result < 0)
     {
-        if (m_d3d12vaEnabled)
+        if (m_d3d11vaEnabled)
             return HandleVideoDecodeError(result, packet, stopToken);
 
         LogFFmpegError("avcodec_send_packet(video)", result);
@@ -677,7 +677,7 @@ bool CPlaybackEngine::ReceiveVideoFrames(std::stop_token stopToken, int* receive
     {
         av_frame_unref(m_decodedFrame.get());
 
-        const int result = avcodec_receive_frame(m_videoCodecContext.get(), m_decodedFrame.get());
+        int result = avcodec_receive_frame(m_videoCodecContext.get(), m_decodedFrame.get());
         if (result == AVERROR(EAGAIN) || result == AVERROR_EOF)
             return true;
 
@@ -708,17 +708,26 @@ bool CPlaybackEngine::ReceiveVideoFrames(std::stop_token stopToken, int* receive
         if (!videoFrame)
             return false;
 
-        if (m_d3d12vaEnabled && m_decodedFrame->format == AV_PIX_FMT_D3D12)
+        if (m_d3d11vaEnabled && m_decodedFrame->format == AV_PIX_FMT_D3D11)
         {
-            // The decoded frame is already in D3D12 format, so directly move it for rendering
-            av_frame_move_ref(videoFrame.get(), m_decodedFrame.get());
-        }
-        else
-        {
-            // Convert the decoded frame to NV12 format for rendering
-            if (!ConvertFrameToNV12(m_decodedFrame.get(), videoFrame.get()))
+            FramePtr softwareFrame(av_frame_alloc());
+            if (!softwareFrame)
                 return false;
+
+            result = av_hwframe_transfer_data(softwareFrame.get(), m_decodedFrame.get(), 0);
+            if (result < 0)
+            {
+                LogFFmpegError("av_hwframe_transfer_data", result);
+                return false;
+            }
+
+            av_frame_unref(m_decodedFrame.get());
+            av_frame_move_ref(m_decodedFrame.get(), softwareFrame.get());
         }
+
+        // Convert the decoded frame to NV12 format for rendering
+        if (!ConvertFrameToNV12(m_decodedFrame.get(), videoFrame.get()))
+            return false;
 
         if (!m_videoFrameQueue.Push(VideoFrame{ std::move(videoFrame), pts }, stopToken))
             return false;

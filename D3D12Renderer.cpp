@@ -63,8 +63,8 @@ HRESULT CD3D12Renderer::Initialize(HWND hwnd)
 
     m_hwnd = hwnd;
     m_factory = context.GetFactory();
-    m_device = context.GetDevice();
-    m_commandQueue = context.GetCommandQueue();
+    m_device = context.GetD3D12Device();
+    m_commandQueue = context.GetD3D12CommandQueue();
 
     HRESULT hr = CreateCommandObjects();
     if (FAILED(hr))

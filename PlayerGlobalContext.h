@@ -3,6 +3,7 @@
 #include <mutex>
 #include <Windows.h>
 #include <wrl/client.h>
+#include <d3d11.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
 #include <d3d12video.h>
@@ -23,13 +24,15 @@ public:
 public:
     HRESULT Initialize();
     bool IsInitialized() const { return m_initialized; }
+    bool IsD3D11Available() const { return m_d3d11Available; }
     bool IsD3D12Available() const { return m_d3d12Available; }
-    bool IsVideoDeviceAvailable() const { return m_videoDevice != nullptr; }
-    bool IsVideoDecodeSupported(AVCodecID codecId, int profile, int width, int height) const;
+    bool IsD3D11VideoDeviceAvailable() const { return m_d3d11VideoDevice != nullptr && m_d3d11VideoDeviceContext != nullptr; }
+    bool IsD3D11VideoDecodeSupported(AVCodecID codecId, int profile, int width, int height) const;
 
     ComPtr<IDXGIFactory6> GetFactory() const { return m_factory; }
-    ComPtr<ID3D12Device> GetDevice() const { return m_device; }
-    ComPtr<ID3D12CommandQueue> GetCommandQueue() const { return m_commandQueue; }
+    ComPtr<ID3D11Device> GetD3D11Device() const { return m_d3d11Device; }
+    ComPtr<ID3D12Device> GetD3D12Device() const { return m_d3d12Device; }
+    ComPtr<ID3D12CommandQueue> GetD3D12CommandQueue() const { return m_d3d12CommandQueue; }
 
 private:
     CPlayerGlobalContext() = default;
@@ -39,17 +42,25 @@ private:
     HRESULT RegisterWindowClass();
     static LRESULT CALLBACK PlayerWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
     HRESULT InitializeFFmpeg();
+    HRESULT InitializeDXGI();
+    HRESULT InitializeD3D11();
+    HRESULT InitializeD3D11VideoDevice();
     HRESULT InitializeD3D12();
-    HRESULT InitializeVideoDevice();
 
 private:
     mutable std::mutex m_mutex;
     bool m_initialized{ false };
+    bool m_d3d11Available{ false };
     bool m_d3d12Available{ false };
 
     ComPtr<IDXGIFactory6> m_factory;
     ComPtr<IDXGIAdapter1> m_adapter;
-    ComPtr<ID3D12Device> m_device;
-    ComPtr<ID3D12CommandQueue> m_commandQueue;
-    ComPtr<ID3D12VideoDevice> m_videoDevice;
+
+    ComPtr<ID3D11Device> m_d3d11Device;
+    ComPtr<ID3D11DeviceContext> m_d3d11DeviceContext;
+    ComPtr<ID3D11VideoDevice> m_d3d11VideoDevice;
+    ComPtr<ID3D11VideoContext> m_d3d11VideoDeviceContext;
+
+    ComPtr<ID3D12Device> m_d3d12Device;
+    ComPtr<ID3D12CommandQueue> m_d3d12CommandQueue;
 };

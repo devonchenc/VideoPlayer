@@ -1,5 +1,9 @@
 #include "PlayerGlobalContext.h"
 
+#pragma comment(lib, "dxgi.lib")
+#pragma comment(lib, "d3d11.lib")
+#pragma comment(lib, "d3d12.lib")
+
 /* static */ CPlayerGlobalContext& CPlayerGlobalContext::GetInstance()
 {
     static CPlayerGlobalContext context;
@@ -30,14 +34,24 @@ HRESULT CPlayerGlobalContext::Initialize()
     if (FAILED(hr))
         return hr;
 
+    hr = InitializeDXGI();
+    if (FAILED(hr))
+        return hr;
+
+    hr = InitializeD3D11();
+    if (FAILED(hr))
+    {
+        m_d3d11Available = false;
+    }
+    else
+    {
+        InitializeD3D11VideoDevice();
+    }
+
     hr = InitializeD3D12();
     if (FAILED(hr))
     {
         m_d3d12Available = false;
-    }
-    else
-    {
-        InitializeVideoDevice();
     }
 
     m_initialized = true;
@@ -84,19 +98,12 @@ HRESULT CPlayerGlobalContext::InitializeFFmpeg()
     return S_OK;
 }
 
-HRESULT CPlayerGlobalContext::InitializeD3D12()
+HRESULT CPlayerGlobalContext::InitializeDXGI()
 {
     UINT factoryFlags = 0;
 
 #ifdef _DEBUG
-    // Enable D3D12 debug layer when available
-    ComPtr<ID3D12Debug> debugController;
-
-    if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debugController))))
-    {
-        debugController->EnableDebugLayer();
-        factoryFlags |= DXGI_CREATE_FACTORY_DEBUG;
-    }
+    factoryFlags |= DXGI_CREATE_FACTORY_DEBUG;
 #endif
 
     // Create DXGI Factory
@@ -126,10 +133,6 @@ HRESULT CPlayerGlobalContext::InitializeD3D12()
         if (desc.VendorId == 0x1414 && desc.DeviceId == 0x008c)
             continue;
 
-        hr = D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, __uuidof(ID3D12Device), nullptr);
-        if (FAILED(hr))
-            continue;
-
         m_adapter = adapter;
         break;
     }
@@ -137,8 +140,57 @@ HRESULT CPlayerGlobalContext::InitializeD3D12()
     if (!m_adapter)
         return DXGI_ERROR_UNSUPPORTED;
 
+    return hr;
+}
+
+HRESULT CPlayerGlobalContext::InitializeD3D11()
+{
+    UINT createDeviceFlags = D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
+#ifdef _DEBUG
+    createDeviceFlags |= D3D11_CREATE_DEVICE_DEBUG;
+#endif
+
+    HRESULT hr = D3D11CreateDevice(m_adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, createDeviceFlags,
+        nullptr, 0, D3D11_SDK_VERSION, &m_d3d11Device, nullptr, &m_d3d11DeviceContext);
+    if (FAILED(hr))
+        return hr;
+
+    m_d3d11Available = true;
+
+    return hr;
+}
+
+HRESULT CPlayerGlobalContext::InitializeD3D11VideoDevice()
+{
+    if (!m_d3d11Device || !m_d3d11DeviceContext)
+        return E_UNEXPECTED;
+
+    HRESULT hr = m_d3d11Device.As(&m_d3d11VideoDevice);
+    if (FAILED(hr))
+        return hr;
+
+    hr = m_d3d11DeviceContext.As(&m_d3d11VideoDeviceContext);
+    if (FAILED(hr))
+        return hr;
+
+    OutputDebugString(L"D3D11 video device is available on this system.\n");
+
+    return S_OK;
+}
+
+HRESULT CPlayerGlobalContext::InitializeD3D12()
+{
+#ifdef _DEBUG
+    // Enable D3D12 debug layer when available
+    ComPtr<ID3D12Debug> debugController;
+    if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debugController))))
+    {
+        debugController->EnableDebugLayer();
+    }
+#endif
+
     // Create shared D3D12 Device
-    hr = D3D12CreateDevice(m_adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&m_device));
+    HRESULT hr = D3D12CreateDevice(m_adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&m_d3d12Device));
     if (FAILED(hr))
         return hr;
 
@@ -149,7 +201,7 @@ HRESULT CPlayerGlobalContext::InitializeD3D12()
     queueDesc.Flags = D3D12_COMMAND_QUEUE_FLAG_NONE;
     queueDesc.NodeMask = 0;
 
-    hr = m_device->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&m_commandQueue));
+    hr = m_d3d12Device->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&m_d3d12CommandQueue));
     if (FAILED(hr))
         return hr;
 
@@ -158,27 +210,12 @@ HRESULT CPlayerGlobalContext::InitializeD3D12()
     return hr;
 }
 
-HRESULT CPlayerGlobalContext::InitializeVideoDevice()
+bool CPlayerGlobalContext::IsD3D11VideoDecodeSupported(AVCodecID codecId, int profile, int width, int height) const
 {
-    HRESULT hr = m_device.As(&m_videoDevice);
-    if (FAILED(hr))
-        return hr;
-
-    OutputDebugString(L"D3D12 video device is supported.\n");
-
-    return hr;
-}
-
-bool CPlayerGlobalContext::IsVideoDecodeSupported(AVCodecID codecId, int profile, int width, int height) const
-{
-    if (!m_videoDevice || width <= 0 || height <= 0)
+    if (!m_d3d11VideoDevice || width <= 0 || height <= 0)
         return false;
 
-    D3D12_VIDEO_DECODE_CONFIGURATION configuration{};
-    configuration.BitstreamEncryption = D3D12_BITSTREAM_ENCRYPTION_TYPE_NONE;
-    configuration.InterlaceType = D3D12_VIDEO_FRAME_CODED_INTERLACE_TYPE_NONE;
-
-    DXGI_FORMAT decodeFormat = DXGI_FORMAT_UNKNOWN;
+    GUID decoderProfile{};
 
     switch (codecId)
     {
@@ -192,11 +229,9 @@ bool CPlayerGlobalContext::IsVideoDecodeSupported(AVCodecID codecId, int profile
         case AV_PROFILE_H264_MAIN:
         case AV_PROFILE_H264_EXTENDED:
         case AV_PROFILE_H264_HIGH:
-            configuration.DecodeProfile = D3D12_VIDEO_DECODE_PROFILE_H264;
-            decodeFormat = DXGI_FORMAT_NV12;
+            decoderProfile = D3D11_DECODER_PROFILE_H264_VLD_NOFGT;
             break;
         default:
-            // Unsupported H.264 profile
             return false;
         }
         break;
@@ -206,11 +241,9 @@ bool CPlayerGlobalContext::IsVideoDecodeSupported(AVCodecID codecId, int profile
         switch (profile)
         {
         case AV_PROFILE_HEVC_MAIN:
-            configuration.DecodeProfile = D3D12_VIDEO_DECODE_PROFILE_HEVC_MAIN;
-            decodeFormat = DXGI_FORMAT_NV12;
+            decoderProfile = D3D11_DECODER_PROFILE_HEVC_VLD_MAIN;
             break;
         default:
-            // Unsupported or unknown HEVC profile
             return false;
         }
         break;
@@ -220,31 +253,52 @@ bool CPlayerGlobalContext::IsVideoDecodeSupported(AVCodecID codecId, int profile
         switch (profile)
         {
         case AV_PROFILE_AV1_MAIN:
-            configuration.DecodeProfile = D3D12_VIDEO_DECODE_PROFILE_AV1_PROFILE0;
-            decodeFormat = DXGI_FORMAT_NV12;
+            decoderProfile = D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0;
             break;
         default:
             return false;
         }
-
         break;
     }
     default:
         return false;
     }
 
-    D3D12_FEATURE_DATA_VIDEO_DECODE_SUPPORT support{};
-    support.NodeIndex = 0;
-    support.Configuration = configuration;
-    support.Width = static_cast<UINT>(width);
-    support.Height = static_cast<UINT>(height);
-    support.DecodeFormat = decodeFormat;
-    support.FrameRate = { 0, 1 };       // Ignore frame rate constraints during capability check
-    support.BitRate = 0;                // Ignore bit rate constraints during capability check
+    // Check whether the decoder profile is supported
+    UINT profileCount = m_d3d11VideoDevice->GetVideoDecoderProfileCount();
+    bool profileSupported = false;
 
-    HRESULT hr = m_videoDevice->CheckFeatureSupport(D3D12_FEATURE_VIDEO_DECODE_SUPPORT, &support, sizeof(support));
-    if (FAILED(hr))
+    for (UINT i = 0; i < profileCount; ++i)
+    {
+        GUID supportedProfile{};
+        HRESULT hr = m_d3d11VideoDevice->GetVideoDecoderProfile(i, &supportedProfile);
+        if (SUCCEEDED(hr) && IsEqualGUID(decoderProfile, supportedProfile))
+        {
+            profileSupported = true;
+            break;
+        }
+    }
+
+    if (!profileSupported)
         return false;
 
-    return (support.SupportFlags & D3D12_VIDEO_DECODE_SUPPORT_FLAG_SUPPORTED) != 0;
+    // Check whether NV12 output format is supported
+    BOOL formatSupported = FALSE;
+    HRESULT hr = m_d3d11VideoDevice->CheckVideoDecoderFormat(&decoderProfile, DXGI_FORMAT_NV12, &formatSupported);
+    if (FAILED(hr) || !formatSupported)
+        return false;
+
+    // Check whether the decoder supports the specified resolution
+    D3D11_VIDEO_DECODER_DESC decoderDesc{};
+    decoderDesc.Guid = decoderProfile;
+    decoderDesc.SampleWidth = static_cast<UINT>(width);
+    decoderDesc.SampleHeight = static_cast<UINT>(height);
+    decoderDesc.OutputFormat = DXGI_FORMAT_NV12;
+
+    UINT configCount = 0;
+    hr = m_d3d11VideoDevice->GetVideoDecoderConfigCount(&decoderDesc, &configCount);
+    if (FAILED(hr) || configCount == 0)
+        return false;
+
+    return true;
 }
