@@ -1,5 +1,7 @@
 #include "PlayerGlobalContext.h"
 
+#include <libavutil/hwcontext_d3d11va.h>
+
 #pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "dxguid.lib")
 #pragma comment(lib, "d3d11.lib")
@@ -53,6 +55,13 @@ HRESULT CPlayerGlobalContext::Initialize()
     if (FAILED(hr))
     {
         m_d3d12Available = false;
+    }
+
+    if (m_d3d11Available && m_d3d12Available)
+    {
+        hr = InitializeSharedFence();
+        if (FAILED(hr))
+            return hr;
     }
 
     m_initialized = true;
@@ -151,8 +160,19 @@ HRESULT CPlayerGlobalContext::InitializeD3D11()
     createDeviceFlags |= D3D11_CREATE_DEVICE_DEBUG;
 #endif
 
+    ComPtr<ID3D11Device> d3d11Device;
+    ComPtr<ID3D11DeviceContext> d3d11DeviceContext;
+
     HRESULT hr = D3D11CreateDevice(m_adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, createDeviceFlags,
-        nullptr, 0, D3D11_SDK_VERSION, &m_d3d11Device, nullptr, &m_d3d11DeviceContext);
+        nullptr, 0, D3D11_SDK_VERSION, &d3d11Device, nullptr, &d3d11DeviceContext);
+    if (FAILED(hr))
+        return hr;
+
+    hr = d3d11Device.As(&m_d3d11Device);
+    if (FAILED(hr))
+        return hr;
+
+    hr = d3d11DeviceContext.As(&m_d3d11DeviceContext);
     if (FAILED(hr))
         return hr;
 
@@ -209,6 +229,32 @@ HRESULT CPlayerGlobalContext::InitializeD3D12()
     m_d3d12Available = true;
 
     return hr;
+}
+
+HRESULT CPlayerGlobalContext::InitializeSharedFence()
+{
+    // Create a shared D3D12 fence
+    HRESULT hr = m_d3d12Device->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&m_sharedFence12));
+    if (FAILED(hr))
+        return hr;
+
+    // Create shared handle
+    HANDLE sharedFenceHandle = nullptr;
+    hr = m_d3d12Device->CreateSharedHandle(m_sharedFence12.Get(), nullptr, GENERIC_ALL, nullptr, &sharedFenceHandle);
+    if (FAILED(hr))
+        return hr;
+
+    m_sharedFenceHandle.reset(sharedFenceHandle);
+
+    // Open the shared fence in D3D11
+    hr = m_d3d11Device->OpenSharedFence(m_sharedFenceHandle.get(), IID_PPV_ARGS(&m_sharedFence11));
+    if (FAILED(hr))
+    {
+        m_sharedFenceHandle.reset();
+        return hr;
+    }
+
+    return S_OK;
 }
 
 bool CPlayerGlobalContext::IsD3D11VideoDecodeSupported(AVCodecID codecId, int profile, int width, int height) const
@@ -302,4 +348,29 @@ bool CPlayerGlobalContext::IsD3D11VideoDecodeSupported(AVCodecID codecId, int pr
         return false;
 
     return true;
+}
+
+HRESULT CPlayerGlobalContext::SignalDecodeComplete(AVBufferRef* hwDeviceContext, UINT64* fenceValue)
+{
+    AVHWDeviceContext* deviceContext = reinterpret_cast<AVHWDeviceContext*>(hwDeviceContext->data);
+    AVD3D11VADeviceContext* d3d11vaContext = static_cast<AVD3D11VADeviceContext*>(deviceContext->hwctx);
+
+    // Synchronize access to FFmpeg's immediate context
+    d3d11vaContext->lock(d3d11vaContext->lock_ctx);
+
+    *fenceValue = ++m_decodeFenceValue;
+
+    HRESULT hr = m_d3d11DeviceContext->Signal(m_sharedFence11.Get(), *fenceValue);
+
+    d3d11vaContext->unlock(d3d11vaContext->lock_ctx);
+
+    return hr;
+}
+
+HRESULT CPlayerGlobalContext::WaitForDecodeComplete(UINT64 fenceValue) const
+{
+    if (!m_d3d12CommandQueue || !m_sharedFence12)
+        return E_INVALIDARG;
+
+    return m_d3d12CommandQueue->Wait(m_sharedFence12.Get(), fenceValue);
 }

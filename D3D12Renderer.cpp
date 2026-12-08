@@ -442,12 +442,18 @@ void CD3D12Renderer::RenderD3D11Frame()
     if (!texture)
         return;
 
+    // Wait for D3D11VA decoding to complete
+    const UINT64* decodeFenceValue = reinterpret_cast<const UINT64*>(m_pendingHardwareFrame->opaque_ref->data);
+    HRESULT hr = CPlayerGlobalContext::GetInstance().WaitForDecodeComplete(*decodeFenceValue);
+    if (FAILED(hr))
+        return;
+
     // Safe to release previous hardware AVFrame
     const UINT backBufferIndex = m_swapChain->GetCurrentBackBufferIndex();
     FrameContext& frameContext = m_frames[backBufferIndex];
     frameContext.hardwareFrame.reset();
 
-    HRESULT hr = OpenSharedTexture(texture);
+    hr = OpenSharedTexture(texture);
     if (FAILED(hr))
         return;
 

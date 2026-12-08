@@ -3,7 +3,7 @@
 #include <mutex>
 #include <Windows.h>
 #include <wrl/client.h>
-#include <d3d11.h>
+#include <d3d11_4.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
 #include <d3d12video.h>
@@ -28,6 +28,8 @@ public:
     bool IsD3D12Available() const { return m_d3d12Available; }
     bool IsD3D11VideoDeviceAvailable() const { return m_d3d11VideoDevice != nullptr && m_d3d11VideoDeviceContext != nullptr; }
     bool IsD3D11VideoDecodeSupported(AVCodecID codecId, int profile, int width, int height) const;
+    HRESULT SignalDecodeComplete(AVBufferRef* hwDeviceContext, UINT64* fenceValue);
+    HRESULT WaitForDecodeComplete(UINT64 fenceValue) const;
 
     ComPtr<IDXGIFactory6> GetFactory() const { return m_factory; }
     ComPtr<ID3D11Device> GetD3D11Device() const { return m_d3d11Device; }
@@ -46,6 +48,7 @@ private:
     HRESULT InitializeD3D11();
     HRESULT InitializeD3D11VideoDevice();
     HRESULT InitializeD3D12();
+    HRESULT InitializeSharedFence();
 
 private:
     mutable std::mutex m_mutex;
@@ -56,11 +59,16 @@ private:
     ComPtr<IDXGIFactory6> m_factory;
     ComPtr<IDXGIAdapter1> m_adapter;
 
-    ComPtr<ID3D11Device> m_d3d11Device;
-    ComPtr<ID3D11DeviceContext> m_d3d11DeviceContext;
+    ComPtr<ID3D11Device5> m_d3d11Device;
+    ComPtr<ID3D11DeviceContext4> m_d3d11DeviceContext;
     ComPtr<ID3D11VideoDevice> m_d3d11VideoDevice;
     ComPtr<ID3D11VideoContext> m_d3d11VideoDeviceContext;
 
     ComPtr<ID3D12Device> m_d3d12Device;
     ComPtr<ID3D12CommandQueue> m_d3d12CommandQueue;
+
+    ComPtr<ID3D11Fence> m_sharedFence11;
+    ComPtr<ID3D12Fence> m_sharedFence12;
+    UINT64 m_decodeFenceValue{ 0 };
+    HandlePtr m_sharedFenceHandle{ nullptr };
 };

@@ -711,6 +711,24 @@ bool CPlaybackEngine::ReceiveVideoFrames(std::stop_token stopToken, int* receive
 
         if (m_d3d11vaEnabled && m_decodedFrame->format == AV_PIX_FMT_D3D11)
         {
+            UINT64* decodeFenceValue = static_cast<UINT64*>(av_mallocz(sizeof(UINT64)));
+            if (!decodeFenceValue)
+                return false;
+
+            // Signal the shared fence after the D3D11VA decode commands have been submitted
+            HRESULT hr = CPlayerGlobalContext::GetInstance().SignalDecodeComplete(m_videoCodecContext->hw_device_ctx, decodeFenceValue);
+            if (FAILED(hr))
+                return false;
+
+            // Attach the decode fence value to the AVFrame so that it travels with the frame
+            m_decodedFrame->opaque_ref = av_buffer_create(reinterpret_cast<uint8_t*>(decodeFenceValue), sizeof(UINT64),
+                [](void* opaque, uint8_t* data) { av_free(data); }, nullptr, 0);
+            if (!m_decodedFrame->opaque_ref)
+            {
+                av_free(decodeFenceValue);
+                return false;
+            }
+
             av_frame_move_ref(videoFrame.get(), m_decodedFrame.get());
         }
         else
