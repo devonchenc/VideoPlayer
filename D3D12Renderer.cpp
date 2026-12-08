@@ -21,6 +21,8 @@ namespace
         std::array<float, 4> matrixRow0;
         std::array<float, 4> matrixRow1;
         std::array<float, 4> matrixRow2;
+        UINT arraySlice;
+        UINT padding[3]{};
     };
 
     bool GetYuvMatrixCoefficients(AVColorSpace colorSpace, float& kr, float& kb)
@@ -160,8 +162,10 @@ HRESULT CD3D12Renderer::UploadVideoFrame(const AVFrame* frame)
 
     if (frame->format == AV_PIX_FMT_NV12)
         return UploadSoftwareFrame(frame);
+    else if (frame->format == AV_PIX_FMT_D3D11)
+        return PrepareD3D11Frame(frame);
     else if (frame->format == AV_PIX_FMT_D3D12)
-        return PrepareHardwareFrame(frame);
+        return PrepareD3D12Frame(frame);
     else
     {
         OutputDebugString(L"Unsupported pixel format.\n");
@@ -252,7 +256,7 @@ HRESULT CD3D12Renderer::UploadSoftwareFrame(const AVFrame* frame)
         }
     }
 
-    hr = UpdateColorConversionConstants(backBufferIndex, frame->colorspace, frame->color_range);
+    hr = UpdateColorConversionConstants(backBufferIndex, frame->colorspace, frame->color_range, 0);
     if (FAILED(hr))
         return hr;
 
@@ -260,7 +264,71 @@ HRESULT CD3D12Renderer::UploadSoftwareFrame(const AVFrame* frame)
     return CopyVideoPlanesToGpu();
 }
 
-HRESULT CD3D12Renderer::PrepareHardwareFrame(const AVFrame* frame)
+HRESULT CD3D12Renderer::PrepareD3D11Frame(const AVFrame* frame)
+{
+    if (!frame || frame->format != AV_PIX_FMT_D3D11)
+        return E_INVALIDARG;
+
+    ID3D11Texture2D* texture = reinterpret_cast<ID3D11Texture2D*>(frame->data[0]);
+    if (!texture)
+        return E_POINTER;
+
+    D3D11_TEXTURE2D_DESC desc{};
+    texture->GetDesc(&desc);
+
+    if (!(desc.MiscFlags & D3D11_RESOURCE_MISC_SHARED) || !(desc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_NTHANDLE))
+    {
+        // This texture cannot be opened using an NT shared handle
+        return E_FAIL;
+    }
+
+    UINT arraySlice = static_cast<UINT>(reinterpret_cast<intptr_t>(frame->data[1]));
+    if (arraySlice < 0 || arraySlice >= desc.ArraySize)
+        return E_FAIL;
+
+    const UINT backBufferIndex = m_swapChain->GetCurrentBackBufferIndex();
+    FrameContext& frameContext = m_frames[backBufferIndex];
+
+    HRESULT hr = UpdateColorConversionConstants(backBufferIndex, frame->colorspace, frame->color_range, arraySlice);
+    if (FAILED(hr))
+        return hr;
+
+    FramePtr frameRef(av_frame_clone(frame));
+    if (!frameRef)
+        return E_OUTOFMEMORY;
+
+    m_videoWidth = frame->width;;
+    m_videoHeight = frame->height;
+
+    // Retain the hardware frame until GPU has finished using its resources
+    m_pendingHardwareFrame = std::move(frameRef);
+
+    return S_OK;
+}
+
+HRESULT CD3D12Renderer::OpenSharedTexture(ID3D11Texture2D* texture)
+{
+    if (!texture)
+        return E_INVALIDARG;
+
+    ComPtr<IDXGIResource1> dxgiResource;
+    HRESULT hr = texture->QueryInterface(IID_PPV_ARGS(&dxgiResource));
+    if (FAILED(hr))
+        return hr;
+
+    HANDLE sharedHandle = nullptr;
+    hr = dxgiResource->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ, nullptr, &sharedHandle);
+    if (FAILED(hr))
+        return hr;
+
+    hr = m_device->OpenSharedHandle(sharedHandle, IID_PPV_ARGS(&m_sharedTexture));
+
+    CloseHandle(sharedHandle);
+
+    return hr;
+}
+
+HRESULT CD3D12Renderer::PrepareD3D12Frame(const AVFrame* frame)
 {
     if (!frame || frame->format != AV_PIX_FMT_D3D12)
         return E_INVALIDARG;
@@ -291,7 +359,7 @@ HRESULT CD3D12Renderer::PrepareHardwareFrame(const AVFrame* frame)
     const UINT backBufferIndex = m_swapChain->GetCurrentBackBufferIndex();
     FrameContext& frameContext = m_frames[backBufferIndex];
 
-    hr = UpdateColorConversionConstants(backBufferIndex, frame->colorspace, frame->color_range);
+    hr = UpdateColorConversionConstants(backBufferIndex, frame->colorspace, frame->color_range, hwFrame->subresource_index);
     if (FAILED(hr))
         return hr;
 
@@ -338,7 +406,12 @@ HRESULT CD3D12Renderer::Render()
         return hr;
 
     if (m_pendingHardwareFrame)
-        RenderHardwareFrame();
+    {
+        if (m_pendingHardwareFrame->format == AV_PIX_FMT_D3D11)
+            RenderD3D11Frame();
+        else if (m_pendingHardwareFrame->format == AV_PIX_FMT_D3D12)
+            RenderD3D12Frame();
+    }
     else
         RenderVideoFrame();
 
@@ -363,7 +436,72 @@ HRESULT CD3D12Renderer::Render()
     return hr;
 }
 
-void CD3D12Renderer::RenderHardwareFrame()
+void CD3D12Renderer::RenderD3D11Frame()
+{
+    ID3D11Texture2D* texture = reinterpret_cast<ID3D11Texture2D*>(m_pendingHardwareFrame->data[0]);
+    if (!texture)
+        return;
+
+    // Safe to release previous hardware AVFrame
+    const UINT backBufferIndex = m_swapChain->GetCurrentBackBufferIndex();
+    FrameContext& frameContext = m_frames[backBufferIndex];
+    frameContext.hardwareFrame.reset();
+
+    HRESULT hr = OpenSharedTexture(texture);
+    if (FAILED(hr))
+        return;
+
+    UINT arraySlice = static_cast<UINT>(reinterpret_cast<intptr_t>(m_pendingHardwareFrame->data[1]));
+    D3D12_RESOURCE_DESC desc = m_sharedTexture->GetDesc();
+
+    // Create shader resource view
+    // Y Plane SRV
+    D3D12_SHADER_RESOURCE_VIEW_DESC ySrvDesc{};
+    ySrvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+    ySrvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    ySrvDesc.Texture2DArray.MostDetailedMip = 0;
+    ySrvDesc.Texture2DArray.MipLevels = 1;
+    ySrvDesc.Texture2DArray.FirstArraySlice = arraySlice;
+    ySrvDesc.Texture2DArray.ArraySize = 1;
+    ySrvDesc.Texture2DArray.PlaneSlice = 0;
+    ySrvDesc.Format = VIDEO_Y_SRV_FORMAT;
+    m_device->CreateShaderResourceView(m_sharedTexture.Get(), &ySrvDesc, m_videoYSrvHandle);
+
+    // UV Plane SRV
+    D3D12_SHADER_RESOURCE_VIEW_DESC uvSrvDesc{};
+    uvSrvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+    uvSrvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    uvSrvDesc.Texture2DArray.MostDetailedMip = 0;
+    uvSrvDesc.Texture2DArray.MipLevels = 1;
+    uvSrvDesc.Texture2DArray.FirstArraySlice = arraySlice;
+    uvSrvDesc.Texture2DArray.ArraySize = 1;
+    uvSrvDesc.Texture2DArray.PlaneSlice = 1;
+    uvSrvDesc.Format = VIDEO_UV_SRV_FORMAT;
+    m_device->CreateShaderResourceView(m_sharedTexture.Get(), &uvSrvDesc, m_videoUVSrvHandle);
+
+    // Transition COMMON -> PIXEL_SHADER_RESOURCE
+    D3D12_RESOURCE_BARRIER barrier{};
+    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier.Transition.pResource = m_sharedTexture.Get();
+    barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
+    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+
+    m_renderCommandList->ResourceBarrier(1, &barrier);
+
+    RenderVideoFrame();
+
+    // Transition PIXEL_SHADER_RESOURCE -> COMMON
+    barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
+
+    m_renderCommandList->ResourceBarrier(1, &barrier);
+
+    // Keep AVFrame alive
+    frameContext.hardwareFrame = std::move(m_pendingHardwareFrame);
+}
+
+void CD3D12Renderer::RenderD3D12Frame()
 {
     AVD3D12VAFrame* hwFrame = reinterpret_cast<AVD3D12VAFrame*>(m_pendingHardwareFrame->data[0]);
     if (!hwFrame || !hwFrame->texture)
@@ -816,7 +954,7 @@ HRESULT CD3D12Renderer::CreateColorConversionBuffer()
     return S_OK;
 }
 
-HRESULT CD3D12Renderer::UpdateColorConversionConstants(UINT frameIndex, AVColorSpace colorSpace, AVColorRange colorRange)
+HRESULT CD3D12Renderer::UpdateColorConversionConstants(UINT frameIndex, AVColorSpace colorSpace, AVColorRange colorRange, UINT arraySlice)
 {
     if (colorSpace == AVCOL_SPC_UNSPECIFIED)
         colorSpace = AVCOL_SPC_BT709;
@@ -861,6 +999,8 @@ HRESULT CD3D12Renderer::UpdateColorConversionConstants(UINT frameIndex, AVColorS
     constants.matrixRow0 = { 1.0f, 0.0f, rCr, 0.0f };
     constants.matrixRow1 = { 1.0f, gCb, gCr, 0.0f };
     constants.matrixRow2 = { 1.0f, bCb, 0.0f, 0.0f };
+
+    constants.arraySlice = arraySlice;
 
     memcpy_s(m_frames[frameIndex].mappedColorConversionData, CONSTANT_BUFFER_SIZE, &constants, sizeof(constants));
 

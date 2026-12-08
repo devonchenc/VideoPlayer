@@ -6,6 +6,7 @@
 #define NOMINMAX
 #include <wrl/client.h>
 #include <dxgi1_6.h>
+#include <d3d11.h>
 #include <d3d12.h>
 #include "IRenderer.h"
 #include "ResourceUtils.h"
@@ -42,8 +43,11 @@ public:
 
 private:
     HRESULT UploadSoftwareFrame(const AVFrame* frame);
-    HRESULT PrepareHardwareFrame(const AVFrame* frame);
-    void RenderHardwareFrame();
+    HRESULT PrepareD3D11Frame(const AVFrame* frame);
+    HRESULT PrepareD3D12Frame(const AVFrame* frame);
+    HRESULT OpenSharedTexture(ID3D11Texture2D* texture);
+    void RenderD3D11Frame();
+    void RenderD3D12Frame();
     void RenderVideoFrame();
     HRESULT CreateCommandObjects();
     HRESULT CreateFence();
@@ -52,7 +56,7 @@ private:
     HRESULT CreateRootSignature();
     HRESULT CreatePipelineState();
     HRESULT CreateColorConversionBuffer();
-    HRESULT UpdateColorConversionConstants(UINT frameIndex, AVColorSpace colorSpace, AVColorRange colorRange);
+    HRESULT UpdateColorConversionConstants(UINT frameIndex, AVColorSpace colorSpace, AVColorRange colorRange, UINT arraySlice);
     HRESULT CompileShader(const std::wstring& filename, const char* entryPoint, const char* target, ComPtr<ID3DBlob>& shaderBlob);
     HRESULT CreateVideoSrvHeap();
     HRESULT CreateVideoTexture(UINT width, UINT height);
@@ -105,4 +109,5 @@ private:
     ComPtr<ID3DBlob> m_pixelShader;
 
     FramePtr m_pendingHardwareFrame{ nullptr };
+    ComPtr<ID3D12Resource> m_sharedTexture;
 };

@@ -433,11 +433,12 @@ bool CPlaybackEngine::OpenVideoDecoder()
     }
 
     AVHWDeviceContext* deviceContext = reinterpret_cast<AVHWDeviceContext*>(hwDeviceContext->data);
-    AVD3D11VADeviceContext* d3d11Context = reinterpret_cast<AVD3D11VADeviceContext*>(deviceContext->hwctx);
+    AVD3D11VADeviceContext* d3d11vaContext = reinterpret_cast<AVD3D11VADeviceContext*>(deviceContext->hwctx);
 
     deviceContext->free = FreeD3D11VADeviceContext;
-    d3d11Context->device = context.GetD3D11Device().Get();
-    d3d11Context->device->AddRef();
+    d3d11vaContext->device = context.GetD3D11Device().Get();
+    d3d11vaContext->device->AddRef();
+    d3d11vaContext->MiscFlags |= D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
 
     int result = av_hwdevice_ctx_init(hwDeviceContext);
     if (result < 0)
@@ -602,11 +603,11 @@ bool CPlaybackEngine::FallbackToSoftwareDecoder()
 
 /* static */ void CPlaybackEngine::FreeD3D11VADeviceContext(AVHWDeviceContext* deviceCtx)
 {
-    AVD3D11VADeviceContext* d3d11Context = static_cast<AVD3D11VADeviceContext*>(deviceCtx->hwctx);
-    if (d3d11Context->device)
+    AVD3D11VADeviceContext* d3d11vaContext = static_cast<AVD3D11VADeviceContext*>(deviceCtx->hwctx);
+    if (d3d11vaContext->device)
     {
-        d3d11Context->device->Release();
-        d3d11Context->device = nullptr;
+        d3d11vaContext->device->Release();
+        d3d11vaContext->device = nullptr;
     }
 }
 
@@ -710,24 +711,14 @@ bool CPlaybackEngine::ReceiveVideoFrames(std::stop_token stopToken, int* receive
 
         if (m_d3d11vaEnabled && m_decodedFrame->format == AV_PIX_FMT_D3D11)
         {
-            FramePtr softwareFrame(av_frame_alloc());
-            if (!softwareFrame)
-                return false;
-
-            result = av_hwframe_transfer_data(softwareFrame.get(), m_decodedFrame.get(), 0);
-            if (result < 0)
-            {
-                LogFFmpegError("av_hwframe_transfer_data", result);
-                return false;
-            }
-
-            av_frame_unref(m_decodedFrame.get());
-            av_frame_move_ref(m_decodedFrame.get(), softwareFrame.get());
+            av_frame_move_ref(videoFrame.get(), m_decodedFrame.get());
         }
-
-        // Convert the decoded frame to NV12 format for rendering
-        if (!ConvertFrameToNV12(m_decodedFrame.get(), videoFrame.get()))
-            return false;
+        else
+        {
+            // Convert the decoded frame to NV12 format for rendering
+            if (!ConvertFrameToNV12(m_decodedFrame.get(), videoFrame.get()))
+                return false;
+        }
 
         if (!m_videoFrameQueue.Push(VideoFrame{ std::move(videoFrame), pts }, stopToken))
             return false;
