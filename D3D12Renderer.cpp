@@ -306,7 +306,7 @@ HRESULT CD3D12Renderer::PrepareD3D11Frame(const AVFrame* frame)
     return S_OK;
 }
 
-HRESULT CD3D12Renderer::OpenSharedTexture(ID3D11Texture2D* texture)
+HRESULT CD3D12Renderer::OpenSharedTexture(ID3D11Texture2D* texture, FrameContext& frameContext)
 {
     if (!texture)
         return E_INVALIDARG;
@@ -321,7 +321,7 @@ HRESULT CD3D12Renderer::OpenSharedTexture(ID3D11Texture2D* texture)
     if (FAILED(hr))
         return hr;
 
-    hr = m_device->OpenSharedHandle(sharedHandle, IID_PPV_ARGS(&m_sharedTexture));
+    hr = m_device->OpenSharedHandle(sharedHandle, IID_PPV_ARGS(&frameContext.sharedTexture));
 
     CloseHandle(sharedHandle);
 
@@ -453,12 +453,11 @@ void CD3D12Renderer::RenderD3D11Frame()
     FrameContext& frameContext = m_frames[backBufferIndex];
     frameContext.hardwareFrame.reset();
 
-    hr = OpenSharedTexture(texture);
+    hr = OpenSharedTexture(texture, frameContext);
     if (FAILED(hr))
         return;
 
     UINT arraySlice = static_cast<UINT>(reinterpret_cast<intptr_t>(m_pendingHardwareFrame->data[1]));
-    D3D12_RESOURCE_DESC desc = m_sharedTexture->GetDesc();
 
     // Create shader resource view
     // Y Plane SRV
@@ -471,7 +470,7 @@ void CD3D12Renderer::RenderD3D11Frame()
     ySrvDesc.Texture2DArray.ArraySize = 1;
     ySrvDesc.Texture2DArray.PlaneSlice = 0;
     ySrvDesc.Format = VIDEO_Y_SRV_FORMAT;
-    m_device->CreateShaderResourceView(m_sharedTexture.Get(), &ySrvDesc, m_videoYSrvHandle);
+    m_device->CreateShaderResourceView(frameContext.sharedTexture.Get(), &ySrvDesc, m_videoYSrvHandle);
 
     // UV Plane SRV
     D3D12_SHADER_RESOURCE_VIEW_DESC uvSrvDesc{};
@@ -483,12 +482,12 @@ void CD3D12Renderer::RenderD3D11Frame()
     uvSrvDesc.Texture2DArray.ArraySize = 1;
     uvSrvDesc.Texture2DArray.PlaneSlice = 1;
     uvSrvDesc.Format = VIDEO_UV_SRV_FORMAT;
-    m_device->CreateShaderResourceView(m_sharedTexture.Get(), &uvSrvDesc, m_videoUVSrvHandle);
+    m_device->CreateShaderResourceView(frameContext.sharedTexture.Get(), &uvSrvDesc, m_videoUVSrvHandle);
 
     // Transition COMMON -> PIXEL_SHADER_RESOURCE
     D3D12_RESOURCE_BARRIER barrier{};
     barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    barrier.Transition.pResource = m_sharedTexture.Get();
+    barrier.Transition.pResource = frameContext.sharedTexture.Get();
     barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
     barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
     barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;

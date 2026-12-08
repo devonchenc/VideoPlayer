@@ -25,6 +25,7 @@ struct FrameContext
 
     // Keep the hardware frame alive while GPU is rendering it
     FramePtr hardwareFrame{ nullptr };
+    ComPtr<ID3D12Resource> sharedTexture;
 };
 
 namespace
@@ -45,7 +46,7 @@ private:
     HRESULT UploadSoftwareFrame(const AVFrame* frame);
     HRESULT PrepareD3D11Frame(const AVFrame* frame);
     HRESULT PrepareD3D12Frame(const AVFrame* frame);
-    HRESULT OpenSharedTexture(ID3D11Texture2D* texture);
+    HRESULT OpenSharedTexture(ID3D11Texture2D* texture, FrameContext& frameContext);
     void RenderD3D11Frame();
     void RenderD3D12Frame();
     void RenderVideoFrame();
@@ -109,5 +110,4 @@ private:
     ComPtr<ID3DBlob> m_pixelShader;
 
     FramePtr m_pendingHardwareFrame{ nullptr };
-    ComPtr<ID3D12Resource> m_sharedTexture;
 };
