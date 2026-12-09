@@ -92,7 +92,7 @@ private:
     static void FreeD3D11VADeviceContext(AVHWDeviceContext* deviceCtx);
     static int InterruptCallback(void* opaque);
     static void LogFFmpegError(const char* operation, int error);
-    bool ConvertFrameToNV12(const AVFrame* srcFrame, AVFrame* nv12Frame);
+    bool ConvertFrame(const AVFrame* srcFrame, AVFrame* dstFrame, AVPixelFormat dstFormat);
     AVPixelFormat FixDeprecatedPixelFormat(AVPixelFormat format, bool& isFullRange) const;
 
 private:

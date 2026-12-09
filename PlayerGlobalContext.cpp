@@ -3,7 +3,6 @@
 #include <libavutil/hwcontext_d3d11va.h>
 
 #pragma comment(lib, "dxgi.lib")
-#pragma comment(lib, "dxguid.lib")
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "d3d12.lib")
 

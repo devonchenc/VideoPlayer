@@ -714,33 +714,60 @@ bool CPlaybackEngine::ReceiveVideoFrames(std::stop_token stopToken, int* receive
         if (!videoFrame)
             return false;
 
-        if (m_d3d11vaEnabled && m_decodedFrame->format == AV_PIX_FMT_D3D11)
+        CPlayerGlobalContext& context = CPlayerGlobalContext::GetInstance();
+
+        if (m_decodedFrame->format == AV_PIX_FMT_D3D11)
         {
-            UINT64* decodeFenceValue = static_cast<UINT64*>(av_mallocz(sizeof(UINT64)));
-            if (!decodeFenceValue)
-                return false;
-
-            // Signal the shared fence after the D3D11VA decode commands have been submitted
-            HRESULT hr = CPlayerGlobalContext::GetInstance().SignalDecodeComplete(m_videoCodecContext->hw_device_ctx, decodeFenceValue);
-            if (FAILED(hr))
-                return false;
-
-            // Attach the decode fence value to the AVFrame so that it travels with the frame
-            m_decodedFrame->opaque_ref = av_buffer_create(reinterpret_cast<uint8_t*>(decodeFenceValue), sizeof(UINT64),
-                [](void* opaque, uint8_t* data) { av_free(data); }, nullptr, 0);
-            if (!m_decodedFrame->opaque_ref)
+            if (context.IsD3D12Available())
             {
-                av_free(decodeFenceValue);
-                return false;
-            }
+                UINT64* decodeFenceValue = static_cast<UINT64*>(av_mallocz(sizeof(UINT64)));
+                if (!decodeFenceValue)
+                    return false;
 
-            av_frame_move_ref(videoFrame.get(), m_decodedFrame.get());
+                // Signal the shared fence after the D3D11VA decode commands have been submitted
+                HRESULT hr = context.SignalDecodeComplete(m_videoCodecContext->hw_device_ctx, decodeFenceValue);
+                if (FAILED(hr))
+                    return false;
+
+                // Attach the decode fence value to the AVFrame so that it travels with the frame
+                m_decodedFrame->opaque_ref = av_buffer_create(reinterpret_cast<uint8_t*>(decodeFenceValue), sizeof(UINT64),
+                    [](void* opaque, uint8_t* data) { av_free(data); }, nullptr, 0);
+                if (!m_decodedFrame->opaque_ref)
+                {
+                    av_free(decodeFenceValue);
+                    return false;
+                }
+
+                av_frame_move_ref(videoFrame.get(), m_decodedFrame.get());
+            }
+            else
+            {
+                // Transfer hardware frame from GPU to CPU memory
+                FramePtr softwareFrame(av_frame_alloc());
+                if (!softwareFrame)
+                    return false;
+
+                result = av_hwframe_transfer_data(softwareFrame.get(), m_decodedFrame.get(), 0);
+                if (result < 0)
+                    return false;
+
+                if (!ConvertFrame(softwareFrame.get(), videoFrame.get(), AV_PIX_FMT_BGRA))
+                    return false;
+            }
         }
         else
         {
-            // Convert the decoded frame to NV12 format for rendering
-            if (!ConvertFrameToNV12(m_decodedFrame.get(), videoFrame.get()))
-                return false;
+            if (context.IsD3D12Available())
+            {
+                // Convert the decoded frame to NV12 format for rendering
+                if (!ConvertFrame(m_decodedFrame.get(), videoFrame.get(), AV_PIX_FMT_NV12))
+                    return false;
+            }
+            else
+            {
+                if (!ConvertFrame(m_decodedFrame.get(), videoFrame.get(), AV_PIX_FMT_BGRA))
+                    return false;
+            }
         }
 
         if (!m_videoFrameQueue.Push(VideoFrame{ std::move(videoFrame), pts }, stopToken))
@@ -846,15 +873,15 @@ bool CPlaybackEngine::TryGetVideoFrame(VideoFrame& frame)
     return true;
 }
 
-bool CPlaybackEngine::ConvertFrameToNV12(const AVFrame* srcFrame, AVFrame* nv12Frame)
+bool CPlaybackEngine::ConvertFrame(const AVFrame* srcFrame, AVFrame* dstFrame, AVPixelFormat dstFormat)
 {
-    if (!srcFrame || !nv12Frame)
+    if (!srcFrame || !dstFrame)
         return false;
 
-    // Already NV12: no conversion required
-    if (srcFrame->format == AV_PIX_FMT_NV12)
+    // Already in the requested format
+    if (srcFrame->format == dstFormat)
     {
-        int result = av_frame_ref(nv12Frame, srcFrame);
+        int result = av_frame_ref(dstFrame, srcFrame);
         if (result < 0)
         {
             OutputDebugString(L"Failed to set up a reference to the source frame.\n");
@@ -878,7 +905,7 @@ bool CPlaybackEngine::ConvertFrameToNV12(const AVFrame* srcFrame, AVFrame* nv12F
     AVPixelFormat fixedSrcFormat = FixDeprecatedPixelFormat(srcFormat, isFullRange);
 
     // Update SwsContext if the source properties have changed
-    SwsContext* newCtx = sws_getCachedContext(m_swsContext.get(), width, height, fixedSrcFormat, width, height, AV_PIX_FMT_NV12, SWS_BILINEAR, nullptr, nullptr, nullptr);
+    SwsContext* newCtx = sws_getCachedContext(m_swsContext.get(), width, height, fixedSrcFormat, width, height, dstFormat, SWS_BILINEAR, nullptr, nullptr, nullptr);
     if (newCtx != m_swsContext.get())
     {
         m_swsContext.release();
@@ -897,26 +924,26 @@ bool CPlaybackEngine::ConvertFrameToNV12(const AVFrame* srcFrame, AVFrame* nv12F
     }
 
     // Configure destination frame
-    nv12Frame->format = AV_PIX_FMT_NV12;
-    nv12Frame->width = width;
-    nv12Frame->height = height;
+    dstFrame->format = dstFormat;
+    dstFrame->width = width;
+    dstFrame->height = height;
 
     // Allocate destination buffer
-    if (av_frame_get_buffer(nv12Frame, 0) < 0)
+    if (av_frame_get_buffer(dstFrame, 0) < 0)
         return false;
 
-    // Convert source frame to NV12
-    const int outputHeight = sws_scale(m_swsContext.get(), srcFrame->data, srcFrame->linesize, 0, height, nv12Frame->data, nv12Frame->linesize);
+    // Perform pixel format conversion
+    const int outputHeight = sws_scale(m_swsContext.get(), srcFrame->data, srcFrame->linesize, 0, height, dstFrame->data, dstFrame->linesize);
     if (outputHeight != height)
     {
-        av_frame_unref(nv12Frame);
+        av_frame_unref(dstFrame);
         return false;
     }
 
-    result = av_frame_copy_props(nv12Frame, srcFrame);
+    result = av_frame_copy_props(dstFrame, srcFrame);
     if (result < 0)
     {
-        av_frame_unref(nv12Frame);
+        av_frame_unref(dstFrame);
         return false;
     }
 
