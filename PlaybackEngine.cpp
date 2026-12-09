@@ -559,6 +559,9 @@ bool CPlaybackEngine::ShouldFallbackToSoftware(int error) const
     if (!m_d3d11vaEnabled)
         return false;
 
+    if (error == AVERROR(EAGAIN) || error == AVERROR_EOF)
+        return false;
+
     switch (error)
     {
     case AVERROR(EIO):
@@ -580,6 +583,7 @@ bool CPlaybackEngine::FallbackToSoftwareDecoder()
     // Release the hardware decoder and its associated resources
     m_videoCodecContext.reset();
     m_d3d11vaEnabled = false;
+    m_waitingForKeyFrame = true;
 
     if (!OpenSoftwareVideoDecoder())
     {
