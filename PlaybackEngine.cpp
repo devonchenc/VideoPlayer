@@ -714,67 +714,67 @@ bool CPlaybackEngine::ReceiveVideoFrames(std::stop_token stopToken, int* receive
         if (!videoFrame)
             return false;
 
-        CPlayerGlobalContext& context = CPlayerGlobalContext::GetInstance();
-
-        if (m_decodedFrame->format == AV_PIX_FMT_D3D11)
-        {
-            if (context.IsD3D12Available())
-            {
-                UINT64* decodeFenceValue = static_cast<UINT64*>(av_mallocz(sizeof(UINT64)));
-                if (!decodeFenceValue)
-                    return false;
-
-                // Signal the shared fence after the D3D11VA decode commands have been submitted
-                HRESULT hr = context.SignalDecodeComplete(m_videoCodecContext->hw_device_ctx, decodeFenceValue);
-                if (FAILED(hr))
-                    return false;
-
-                // Attach the decode fence value to the AVFrame so that it travels with the frame
-                m_decodedFrame->opaque_ref = av_buffer_create(reinterpret_cast<uint8_t*>(decodeFenceValue), sizeof(UINT64),
-                    [](void* opaque, uint8_t* data) { av_free(data); }, nullptr, 0);
-                if (!m_decodedFrame->opaque_ref)
-                {
-                    av_free(decodeFenceValue);
-                    return false;
-                }
-
-                av_frame_move_ref(videoFrame.get(), m_decodedFrame.get());
-            }
-            else
-            {
-                // Transfer hardware frame from GPU to CPU memory
-                FramePtr softwareFrame(av_frame_alloc());
-                if (!softwareFrame)
-                    return false;
-
-                result = av_hwframe_transfer_data(softwareFrame.get(), m_decodedFrame.get(), 0);
-                if (result < 0)
-                    return false;
-
-                if (!ConvertFrame(softwareFrame.get(), videoFrame.get(), AV_PIX_FMT_BGRA))
-                    return false;
-            }
-        }
-        else
-        {
-            if (context.IsD3D12Available())
-            {
-                // Convert the decoded frame to NV12 format for rendering
-                if (!ConvertFrame(m_decodedFrame.get(), videoFrame.get(), AV_PIX_FMT_NV12))
-                    return false;
-            }
-            else
-            {
-                if (!ConvertFrame(m_decodedFrame.get(), videoFrame.get(), AV_PIX_FMT_BGRA))
-                    return false;
-            }
-        }
+        if (!PrepareVideoFrame(m_decodedFrame.get(), videoFrame.get()))
+            return false;
 
         if (!m_videoFrameQueue.Push(VideoFrame{ std::move(videoFrame), pts }, stopToken))
             return false;
 
         SetEvent(m_videoFrameEvent.get());
     }
+}
+
+bool CPlaybackEngine::PrepareVideoFrame(AVFrame* decodedFrame, AVFrame* videoFrame)
+{
+    CPlayerGlobalContext& context = CPlayerGlobalContext::GetInstance();
+
+    if (decodedFrame->format == AV_PIX_FMT_D3D11)
+    {
+        if (context.IsD3D12Available())
+        {
+            UINT64* decodeFenceValue = static_cast<UINT64*>(av_mallocz(sizeof(UINT64)));
+            if (!decodeFenceValue)
+                return false;
+
+            // Signal the shared fence after the D3D11VA decode commands have been submitted
+            HRESULT hr = context.SignalDecodeComplete(m_videoCodecContext->hw_device_ctx, decodeFenceValue);
+            if (FAILED(hr))
+                return false;
+
+            // Attach the decode fence value to the AVFrame so that it travels with the frame
+            decodedFrame->opaque_ref = av_buffer_create(reinterpret_cast<uint8_t*>(decodeFenceValue), sizeof(UINT64),
+                [](void* opaque, uint8_t* data) { av_free(data); }, nullptr, 0);
+
+            if (!decodedFrame->opaque_ref)
+            {
+                av_free(decodeFenceValue);
+                return false;
+            }
+
+            av_frame_move_ref(videoFrame, decodedFrame);
+        }
+        else
+        {
+            // Transfer hardware frame from GPU to CPU memory
+            FramePtr softwareFrame(av_frame_alloc());
+            if (!softwareFrame)
+                return false;
+
+            int result = av_hwframe_transfer_data(softwareFrame.get(), decodedFrame, 0);
+            if (result < 0)
+                return false;
+
+            if (!ConvertFrame(softwareFrame.get(), videoFrame, AV_PIX_FMT_BGRA))
+                return false;
+        }
+    }
+    else
+    {
+        if (!ConvertFrame(decodedFrame, videoFrame, context.IsD3D12Available() ? AV_PIX_FMT_NV12 : AV_PIX_FMT_BGRA))
+            return false;
+    }
+
+    return true;
 }
 
 bool CPlaybackEngine::FlushVideoDecoder(std::stop_token stopToken)

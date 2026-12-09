@@ -83,6 +83,7 @@ private:
     bool ShouldFallbackToSoftware(int error) const;
     bool DecodeVideoPacket(const AVPacket* packet, std::stop_token stopToken);
     bool ReceiveVideoFrames(std::stop_token stopToken, int* receiveFrameResult = nullptr);
+    bool PrepareVideoFrame(AVFrame* decodedFrame, AVFrame* videoFrame);
     bool FlushVideoDecoder(std::stop_token stopToken);
     double NormalizeTimestamp(std::int64_t timestamp, AVRational timeBase) const;
     void PauseMasterClock();
