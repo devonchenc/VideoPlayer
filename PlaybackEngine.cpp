@@ -566,6 +566,7 @@ bool CPlaybackEngine::ShouldFallbackToSoftware(int error) const
     {
     case AVERROR(EIO):
     case AVERROR(ENODEV):
+    case AVERROR_INVALIDDATA:
     case AVERROR_EXTERNAL:
         return true;
     default:
