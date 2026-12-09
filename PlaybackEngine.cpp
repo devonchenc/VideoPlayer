@@ -662,10 +662,11 @@ bool CPlaybackEngine::DecodeVideoPacket(const AVPacket* packet, std::stop_token 
 
     if (result < 0)
     {
+        LogFFmpegError("avcodec_send_packet(video)", result);
+
         if (m_d3d11vaEnabled)
             return HandleVideoDecodeError(result, packet, stopToken);
 
-        LogFFmpegError("avcodec_send_packet(video)", result);
         return false;
     }
 

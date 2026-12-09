@@ -276,6 +276,9 @@ HRESULT CD3D12Renderer::PrepareD3D11Frame(const AVFrame* frame)
     D3D11_TEXTURE2D_DESC desc{};
     texture->GetDesc(&desc);
 
+    if (desc.Format != DXGI_FORMAT_NV12)
+        return E_FAIL;
+
     if (!(desc.MiscFlags & D3D11_RESOURCE_MISC_SHARED) || !(desc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_NTHANDLE))
     {
         // This texture cannot be opened using an NT shared handle
@@ -287,8 +290,6 @@ HRESULT CD3D12Renderer::PrepareD3D11Frame(const AVFrame* frame)
         return E_FAIL;
 
     const UINT backBufferIndex = m_swapChain->GetCurrentBackBufferIndex();
-    FrameContext& frameContext = m_frames[backBufferIndex];
-
     HRESULT hr = UpdateColorConversionConstants(backBufferIndex, frame->colorspace, frame->color_range, arraySlice);
     if (FAILED(hr))
         return hr;

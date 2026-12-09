@@ -51,7 +51,7 @@ private:
     HRESULT InitializeSharedFence();
 
 private:
-    mutable std::mutex m_mutex;
+    std::mutex m_mutex;
     bool m_initialized{ false };
     bool m_d3d11Available{ false };
     bool m_d3d12Available{ false };
