@@ -11,11 +11,12 @@ SamplerState g_sampler : register(s0);
 cbuffer ColorConversionParams : register(b0)
 {
     float4 yuvScaleOffset;  // x: yOffset, y: yScale, z: uvOffset, w: uvScale
-    float4 matrixRow0;      // w: transferType
+    float4 matrixRow0;
     float4 matrixRow1;
     float4 matrixRow2;    
     uint arraySlice;
-    uint3 padding;
+    uint transferType;
+    uint2 padding;
 }
 
 float3 HLGToLinear(float3 E)
@@ -45,7 +46,7 @@ float4 PSMain(VertexShaderOutput input) : SV_TARGET
     rgb.g = dot(matrixRow1.xyz, yuv);
     rgb.b = dot(matrixRow2.xyz, yuv);
 
-    if (matrixRow0.w > 1.5f)    // HLG
+    if (transferType == 2)      // HLG
     {
         // HLG inverse OETF
         float3 linear2020 = HLGToLinear(rgb);

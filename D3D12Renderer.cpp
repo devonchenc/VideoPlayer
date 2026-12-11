@@ -24,7 +24,8 @@ namespace
         std::array<float, 4> matrixRow1;
         std::array<float, 4> matrixRow2;
         UINT arraySlice;
-        UINT padding[3]{};
+        UINT transferType;
+        UINT padding[2]{};
     };
 
     bool GetYuvMatrixCoefficients(AVColorSpace colorSpace, float& kr, float& kb)
@@ -1028,17 +1029,18 @@ HRESULT CD3D12Renderer::UpdateColorConversionConstants(UINT frameIndex, AVColorS
     const float bCb = 2.0f * (1.0f - kb);
 
     // Store the transfer function identifier in matrixRow0[3]
-    float transferType = 0.0f;  // SDR
+    UINT transferType = 0;      // SDR
     if (colorTrc == AVCOL_TRC_SMPTE2084)
-        transferType = 1.0f;    // PQ
+        transferType = 1;       // PQ
     else if (colorTrc == AVCOL_TRC_ARIB_STD_B67)
-        transferType = 2.0f;    // HLG
+        transferType = 2;       // HLG
 
-    constants.matrixRow0 = { 1.0f, 0.0f, rCr, transferType };
+    constants.matrixRow0 = { 1.0f, 0.0f, rCr, 0.0f };
     constants.matrixRow1 = { 1.0f, gCb, gCr, 0.0f };
     constants.matrixRow2 = { 1.0f, bCb, 0.0f, 0.0f };
 
     constants.arraySlice = arraySlice;
+    constants.transferType = transferType;
 
     memcpy_s(m_frames[frameIndex].mappedColorConversionData, CONSTANT_BUFFER_SIZE, &constants, sizeof(constants));
 
