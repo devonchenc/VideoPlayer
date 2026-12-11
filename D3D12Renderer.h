@@ -22,6 +22,8 @@ struct FrameContext
     uint8_t* mappedColorConversionData{ nullptr };
     AVColorSpace colorSpace{ AVCOL_SPC_UNSPECIFIED };
     AVColorRange colorRange{ AVCOL_RANGE_UNSPECIFIED };
+    AVColorTransferCharacteristic colorTrc{ AVCOL_TRC_RESERVED0 };
+    AVPixelFormat pixelFormat{ AV_PIX_FMT_NONE };
 
     // Keep the hardware frame alive while GPU is rendering it
     FramePtr hardwareFrame{ nullptr };
@@ -57,7 +59,8 @@ private:
     HRESULT CreateRootSignature();
     HRESULT CreatePipelineState();
     HRESULT CreateColorConversionBuffer();
-    HRESULT UpdateColorConversionConstants(UINT frameIndex, AVColorSpace colorSpace, AVColorRange colorRange, UINT arraySlice);
+    HRESULT UpdateColorConversionConstants(UINT frameIndex, AVColorSpace colorSpace, AVColorRange colorRange,
+        AVColorTransferCharacteristic colorTrc, AVPixelFormat pixelFormat, UINT arraySlice);
     HRESULT CompileShader(const std::wstring& filename, const char* entryPoint, const char* target, ComPtr<ID3DBlob>& shaderBlob);
     HRESULT CreateVideoSrvHeap();
     HRESULT CreateVideoTexture(UINT width, UINT height);

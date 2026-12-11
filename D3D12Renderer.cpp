@@ -10,8 +10,10 @@
 namespace
 {
     constexpr DXGI_FORMAT VIDEO_TEXTURE_FORMAT = DXGI_FORMAT_NV12;
-    constexpr DXGI_FORMAT VIDEO_Y_SRV_FORMAT = DXGI_FORMAT_R8_UNORM;
-    constexpr DXGI_FORMAT VIDEO_UV_SRV_FORMAT = DXGI_FORMAT_R8G8_UNORM;
+    constexpr DXGI_FORMAT VIDEO_Y_SRV_FORMAT_NV12 = DXGI_FORMAT_R8_UNORM;
+    constexpr DXGI_FORMAT VIDEO_UV_SRV_FORMAT_NV12 = DXGI_FORMAT_R8G8_UNORM;
+    constexpr DXGI_FORMAT VIDEO_Y_SRV_FORMAT_P010 = DXGI_FORMAT_R16_UNORM;
+    constexpr DXGI_FORMAT VIDEO_UV_SRV_FORMAT_P010 = DXGI_FORMAT_R16G16_UNORM;
     constexpr DXGI_FORMAT RENDER_TARGET_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
     constexpr UINT CONSTANT_BUFFER_SIZE = D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT;
 
@@ -207,7 +209,7 @@ HRESULT CD3D12Renderer::UploadSoftwareFrame(const AVFrame* frame)
         ySrvDesc.Texture2D.MostDetailedMip = 0;
         ySrvDesc.Texture2D.MipLevels = 1;
         ySrvDesc.Texture2D.PlaneSlice = 0;
-        ySrvDesc.Format = VIDEO_Y_SRV_FORMAT;
+        ySrvDesc.Format = VIDEO_Y_SRV_FORMAT_NV12;
 
         m_device->CreateShaderResourceView(m_videoTexture.Get(), &ySrvDesc, m_videoYSrvHandle);
 
@@ -218,7 +220,7 @@ HRESULT CD3D12Renderer::UploadSoftwareFrame(const AVFrame* frame)
         uvSrvDesc.Texture2D.MostDetailedMip = 0;
         uvSrvDesc.Texture2D.MipLevels = 1;
         uvSrvDesc.Texture2D.PlaneSlice = 1;
-        uvSrvDesc.Format = VIDEO_UV_SRV_FORMAT;
+        uvSrvDesc.Format = VIDEO_UV_SRV_FORMAT_NV12;
 
         m_device->CreateShaderResourceView(m_videoTexture.Get(), &uvSrvDesc, m_videoUVSrvHandle);
 
@@ -256,7 +258,9 @@ HRESULT CD3D12Renderer::UploadSoftwareFrame(const AVFrame* frame)
         }
     }
 
-    hr = UpdateColorConversionConstants(backBufferIndex, frame->colorspace, frame->color_range, 0);
+    AVHWFramesContext* framesContext = reinterpret_cast<AVHWFramesContext*>(frame->hw_frames_ctx->data);
+    AVPixelFormat pixelFormat = framesContext->sw_format;
+    hr = UpdateColorConversionConstants(backBufferIndex, frame->colorspace, frame->color_range, frame->color_trc, pixelFormat, 0);
     if (FAILED(hr))
         return hr;
 
@@ -276,7 +280,7 @@ HRESULT CD3D12Renderer::PrepareD3D11Frame(const AVFrame* frame)
     D3D11_TEXTURE2D_DESC desc{};
     texture->GetDesc(&desc);
 
-    if (desc.Format != DXGI_FORMAT_NV12)
+    if (desc.Format != DXGI_FORMAT_NV12 && desc.Format != DXGI_FORMAT_P010)
         return E_FAIL;
 
     if (!(desc.MiscFlags & D3D11_RESOURCE_MISC_SHARED) || !(desc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_NTHANDLE))
@@ -289,8 +293,10 @@ HRESULT CD3D12Renderer::PrepareD3D11Frame(const AVFrame* frame)
     if (arraySlice < 0 || arraySlice >= desc.ArraySize)
         return E_FAIL;
 
+    AVHWFramesContext* framesContext = reinterpret_cast<AVHWFramesContext*>(frame->hw_frames_ctx->data);
+    AVPixelFormat pixelFormat = framesContext->sw_format;
     const UINT backBufferIndex = m_swapChain->GetCurrentBackBufferIndex();
-    HRESULT hr = UpdateColorConversionConstants(backBufferIndex, frame->colorspace, frame->color_range, arraySlice);
+    HRESULT hr = UpdateColorConversionConstants(backBufferIndex, frame->colorspace, frame->color_range, frame->color_trc, pixelFormat, arraySlice);
     if (FAILED(hr))
         return hr;
 
@@ -357,10 +363,12 @@ HRESULT CD3D12Renderer::PrepareD3D12Frame(const AVFrame* frame)
             return hr;
     }
 
+    AVHWFramesContext* framesContext = reinterpret_cast<AVHWFramesContext*>(frame->hw_frames_ctx->data);
+    AVPixelFormat pixelFormat = framesContext->sw_format;
     const UINT backBufferIndex = m_swapChain->GetCurrentBackBufferIndex();
     FrameContext& frameContext = m_frames[backBufferIndex];
 
-    hr = UpdateColorConversionConstants(backBufferIndex, frame->colorspace, frame->color_range, hwFrame->subresource_index);
+    hr = UpdateColorConversionConstants(backBufferIndex, frame->colorspace, frame->color_range, frame->color_trc, pixelFormat, hwFrame->subresource_index);
     if (FAILED(hr))
         return hr;
 
@@ -458,6 +466,10 @@ void CD3D12Renderer::RenderD3D11Frame()
     if (FAILED(hr))
         return;
 
+    D3D11_TEXTURE2D_DESC desc{};
+    texture->GetDesc(&desc);
+
+    bool isP010Format = (desc.Format == DXGI_FORMAT_P010);
     UINT arraySlice = static_cast<UINT>(reinterpret_cast<intptr_t>(m_pendingHardwareFrame->data[1]));
 
     // Create shader resource view
@@ -470,7 +482,7 @@ void CD3D12Renderer::RenderD3D11Frame()
     ySrvDesc.Texture2DArray.FirstArraySlice = arraySlice;
     ySrvDesc.Texture2DArray.ArraySize = 1;
     ySrvDesc.Texture2DArray.PlaneSlice = 0;
-    ySrvDesc.Format = VIDEO_Y_SRV_FORMAT;
+    ySrvDesc.Format = isP010Format ? VIDEO_Y_SRV_FORMAT_P010 : VIDEO_Y_SRV_FORMAT_NV12;
     m_device->CreateShaderResourceView(frameContext.sharedTexture.Get(), &ySrvDesc, m_videoYSrvHandle);
 
     // UV Plane SRV
@@ -482,7 +494,7 @@ void CD3D12Renderer::RenderD3D11Frame()
     uvSrvDesc.Texture2DArray.FirstArraySlice = arraySlice;
     uvSrvDesc.Texture2DArray.ArraySize = 1;
     uvSrvDesc.Texture2DArray.PlaneSlice = 1;
-    uvSrvDesc.Format = VIDEO_UV_SRV_FORMAT;
+    uvSrvDesc.Format = isP010Format ? VIDEO_UV_SRV_FORMAT_P010 : VIDEO_UV_SRV_FORMAT_NV12;
     m_device->CreateShaderResourceView(frameContext.sharedTexture.Get(), &uvSrvDesc, m_videoUVSrvHandle);
 
     // Transition COMMON -> PIXEL_SHADER_RESOURCE
@@ -518,6 +530,9 @@ void CD3D12Renderer::RenderD3D12Frame()
     FrameContext& frameContext = m_frames[backBufferIndex];
     frameContext.hardwareFrame.reset();
 
+    const D3D12_RESOURCE_DESC textureDesc = hwFrame->texture->GetDesc();
+    bool isP010Format = (textureDesc.Format == DXGI_FORMAT_P010);
+
     // Create shader resource view
     // Y Plane SRV
     D3D12_SHADER_RESOURCE_VIEW_DESC ySrvDesc{};
@@ -526,7 +541,7 @@ void CD3D12Renderer::RenderD3D12Frame()
     ySrvDesc.Texture2D.MostDetailedMip = 0;
     ySrvDesc.Texture2D.MipLevels = 1;
     ySrvDesc.Texture2D.PlaneSlice = 0;
-    ySrvDesc.Format = VIDEO_Y_SRV_FORMAT;
+    ySrvDesc.Format = isP010Format ? VIDEO_Y_SRV_FORMAT_P010 : VIDEO_Y_SRV_FORMAT_NV12;
     m_device->CreateShaderResourceView(hwFrame->texture, &ySrvDesc, m_videoYSrvHandle);
 
     // UV Plane SRV
@@ -536,7 +551,7 @@ void CD3D12Renderer::RenderD3D12Frame()
     uvSrvDesc.Texture2D.MostDetailedMip = 0;
     uvSrvDesc.Texture2D.MipLevels = 1;
     uvSrvDesc.Texture2D.PlaneSlice = 1;
-    uvSrvDesc.Format = VIDEO_UV_SRV_FORMAT;
+    uvSrvDesc.Format = isP010Format ? VIDEO_UV_SRV_FORMAT_P010 : VIDEO_UV_SRV_FORMAT_NV12;
     m_device->CreateShaderResourceView(hwFrame->texture, &uvSrvDesc, m_videoUVSrvHandle);
 
     // Transition COMMON -> PIXEL_SHADER_RESOURCE
@@ -947,7 +962,8 @@ HRESULT CD3D12Renderer::CreateColorConversionBuffer()
         bufferDesc.SampleDesc.Count = 1;
         bufferDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 
-        HRESULT hr = m_device->CreateCommittedResource(&heapProps, D3D12_HEAP_FLAG_NONE, &bufferDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&m_frames[i].colorConversionBuffer));
+        HRESULT hr = m_device->CreateCommittedResource(&heapProps, D3D12_HEAP_FLAG_NONE, &bufferDesc, D3D12_RESOURCE_STATE_GENERIC_READ,
+            nullptr, IID_PPV_ARGS(&m_frames[i].colorConversionBuffer));
         if (FAILED(hr))
             return hr;
 
@@ -960,7 +976,8 @@ HRESULT CD3D12Renderer::CreateColorConversionBuffer()
     return S_OK;
 }
 
-HRESULT CD3D12Renderer::UpdateColorConversionConstants(UINT frameIndex, AVColorSpace colorSpace, AVColorRange colorRange, UINT arraySlice)
+HRESULT CD3D12Renderer::UpdateColorConversionConstants(UINT frameIndex, AVColorSpace colorSpace, AVColorRange colorRange,
+    AVColorTransferCharacteristic colorTrc, AVPixelFormat pixelFormat, UINT arraySlice)
 {
     if (colorSpace == AVCOL_SPC_UNSPECIFIED)
         colorSpace = AVCOL_SPC_BT709;
@@ -968,7 +985,8 @@ HRESULT CD3D12Renderer::UpdateColorConversionConstants(UINT frameIndex, AVColorS
     if (colorRange == AVCOL_RANGE_UNSPECIFIED)
         colorRange = AVCOL_RANGE_MPEG;
 
-    if (colorSpace == m_frames[frameIndex].colorSpace && colorRange == m_frames[frameIndex].colorRange)
+    if (colorSpace == m_frames[frameIndex].colorSpace && colorRange == m_frames[frameIndex].colorRange
+        && colorTrc == m_frames[frameIndex].colorTrc && pixelFormat == m_frames[frameIndex].pixelFormat)
         return S_OK;
 
     float kr;
@@ -979,16 +997,23 @@ HRESULT CD3D12Renderer::UpdateColorConversionConstants(UINT frameIndex, AVColorS
         return E_FAIL;
     }
 
+    const bool is10Bit = (pixelFormat == AV_PIX_FMT_P010LE || pixelFormat == AV_PIX_FMT_P010BE);
+
     ColorConversionConstants constants{};
 
     switch (colorRange)
     {
     case AVCOL_RANGE_MPEG:
-        // Limited range: Y [16, 235], UV [16, 240]
-        constants.yuvScaleOffset = { 16.0f / 255.0f, 255.0f / 219.0f, 128.0f / 255.0f, 255.0f / 224.0f };
+        if (is10Bit)
+            constants.yuvScaleOffset = { 4096.0f / 65535.0f, 65535.0f / 56064.0f, 32768.0f / 65535.0f, 65535.0f / 57344.0f };
+        else
+            constants.yuvScaleOffset = { 16.0f / 255.0f, 255.0f / 219.0f, 128.0f / 255.0f, 255.0f / 224.0f };
         break;
     case AVCOL_RANGE_JPEG:
-        constants.yuvScaleOffset = { 0.0f, 1.0f, 128.0f / 255.0f, 1.0f };
+        if (is10Bit)
+            constants.yuvScaleOffset = { 0.0f, 1.0f, 32768.0f / 65535.0f, 1.0f };
+        else
+            constants.yuvScaleOffset = { 0.0f, 1.0f, 128.0f / 255.0f, 1.0f };
         break;
     default:
         OutputDebugString(L"Unsupported color range.\n");
@@ -1002,7 +1027,14 @@ HRESULT CD3D12Renderer::UpdateColorConversionConstants(UINT frameIndex, AVColorS
     const float gCr = -2.0f * kr * (1.0f - kr) / kg;
     const float bCb = 2.0f * (1.0f - kb);
 
-    constants.matrixRow0 = { 1.0f, 0.0f, rCr, 0.0f };
+    // Store the transfer function identifier in matrixRow0[3]
+    float transferType = 0.0f;  // SDR
+    if (colorTrc == AVCOL_TRC_SMPTE2084)
+        transferType = 1.0f;    // PQ
+    else if (colorTrc == AVCOL_TRC_ARIB_STD_B67)
+        transferType = 2.0f;    // HLG
+
+    constants.matrixRow0 = { 1.0f, 0.0f, rCr, transferType };
     constants.matrixRow1 = { 1.0f, gCb, gCr, 0.0f };
     constants.matrixRow2 = { 1.0f, bCb, 0.0f, 0.0f };
 
@@ -1012,6 +1044,8 @@ HRESULT CD3D12Renderer::UpdateColorConversionConstants(UINT frameIndex, AVColorS
 
     m_frames[frameIndex].colorSpace = colorSpace;
     m_frames[frameIndex].colorRange = colorRange;
+    m_frames[frameIndex].colorTrc = colorTrc;
+    m_frames[frameIndex].pixelFormat = pixelFormat;
 
     return S_OK;
 }

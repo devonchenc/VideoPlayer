@@ -262,6 +262,7 @@ bool CPlayerGlobalContext::IsD3D11VideoDecodeSupported(AVCodecID codecId, int pr
         return false;
 
     GUID decoderProfile{};
+    DXGI_FORMAT outputFormat;
 
     switch (codecId)
     {
@@ -276,6 +277,7 @@ bool CPlayerGlobalContext::IsD3D11VideoDecodeSupported(AVCodecID codecId, int pr
         case AV_PROFILE_H264_EXTENDED:
         case AV_PROFILE_H264_HIGH:
             decoderProfile = D3D11_DECODER_PROFILE_H264_VLD_NOFGT;
+            outputFormat = DXGI_FORMAT_NV12;
             break;
         default:
             return false;
@@ -287,7 +289,13 @@ bool CPlayerGlobalContext::IsD3D11VideoDecodeSupported(AVCodecID codecId, int pr
         switch (profile)
         {
         case AV_PROFILE_HEVC_MAIN:
+        case AV_PROFILE_HEVC_MAIN_STILL_PICTURE:
             decoderProfile = D3D11_DECODER_PROFILE_HEVC_VLD_MAIN;
+            outputFormat = DXGI_FORMAT_NV12;
+            break;
+        case AV_PROFILE_HEVC_MAIN_10:
+            decoderProfile = D3D11_DECODER_PROFILE_HEVC_VLD_MAIN10;
+            outputFormat = DXGI_FORMAT_P010;
             break;
         default:
             return false;
@@ -300,6 +308,7 @@ bool CPlayerGlobalContext::IsD3D11VideoDecodeSupported(AVCodecID codecId, int pr
         {
         case AV_PROFILE_AV1_MAIN:
             decoderProfile = D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0;
+            outputFormat = DXGI_FORMAT_NV12;
             break;
         default:
             return false;
@@ -328,9 +337,9 @@ bool CPlayerGlobalContext::IsD3D11VideoDecodeSupported(AVCodecID codecId, int pr
     if (!profileSupported)
         return false;
 
-    // Check whether NV12 output format is supported
+    // Check whether output format is supported
     BOOL formatSupported = FALSE;
-    HRESULT hr = m_d3d11VideoDevice->CheckVideoDecoderFormat(&decoderProfile, DXGI_FORMAT_NV12, &formatSupported);
+    HRESULT hr = m_d3d11VideoDevice->CheckVideoDecoderFormat(&decoderProfile, outputFormat, &formatSupported);
     if (FAILED(hr) || !formatSupported)
         return false;
 
@@ -339,7 +348,7 @@ bool CPlayerGlobalContext::IsD3D11VideoDecodeSupported(AVCodecID codecId, int pr
     decoderDesc.Guid = decoderProfile;
     decoderDesc.SampleWidth = static_cast<UINT>(width);
     decoderDesc.SampleHeight = static_cast<UINT>(height);
-    decoderDesc.OutputFormat = DXGI_FORMAT_NV12;
+    decoderDesc.OutputFormat = outputFormat;
 
     UINT configCount = 0;
     hr = m_d3d11VideoDevice->GetVideoDecoderConfigCount(&decoderDesc, &configCount);

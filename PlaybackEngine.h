@@ -108,7 +108,7 @@ private:
     HandlePtr m_videoFrameEvent{ nullptr };
     HandlePtr m_stateChangedEvent{ nullptr };
 
-    CBlockingQueue<PacketPtr> m_videoPacketQueue{ 2 };
+    CBlockingQueue<PacketPtr> m_videoPacketQueue{ 20 };
     CBlockingQueue<VideoFrame> m_videoFrameQueue{ 2 };
 
     mutable std::mutex m_membersMutex;
