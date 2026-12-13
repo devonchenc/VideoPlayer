@@ -8,7 +8,7 @@ namespace
 {
     constexpr double EARLY_FRAME_THRESHOLD_SECONDS = 0.003;
     constexpr double LATE_FRAME_THRESHOLD_SECONDS = 0.5;
-    constexpr double TIMELINE_RESET_THRESHOLD_SECONDS = 0.2;
+    constexpr double PTS_JUMP_THRESHOLD_MULTIPLIER = 5.0;
 }
 
 CPlayerInstance::CPlayerInstance()
@@ -237,16 +237,7 @@ void CPlayerInstance::ProcessVideoFrames()
 
             m_pendingVideoFrame = std::move(frame);
 
-            if (m_lastFramePts.has_value())
-            {
-                double diff = m_pendingVideoFrame->pts - m_lastFramePts.value();
-                if (diff < 0 || diff > TIMELINE_RESET_THRESHOLD_SECONDS)
-                {
-                    std::wstring str = std::format(L"Reseting master clock, last frame pts: {}, new frame pts: {}\n", m_lastFramePts.value(), m_pendingVideoFrame->pts);
-                    OutputDebugStringW(str.c_str());
-                    m_playbackEngine->UpdateMasterClock(m_pendingVideoFrame->pts);
-                }
-            }
+            HandleFramePtsJump(m_pendingVideoFrame->pts);
         }
 
         const double videoClock = m_playbackEngine->GetMasterClock();
@@ -275,6 +266,8 @@ void CPlayerInstance::ProcessVideoFrames()
         m_renderer->Render();
 
         // Save the last frame pts to detect and handle abnormal pts jumps in the next iteration
+        if (m_lastFramePts.has_value())
+            m_lastFrameInterval = m_pendingVideoFrame->pts - m_lastFramePts.value();
         m_lastFramePts = m_pendingVideoFrame->pts;
 
         // Frame has been submitted for rendering
@@ -282,6 +275,23 @@ void CPlayerInstance::ProcessVideoFrames()
 
         // Render at most one frame per invocation
         return;
+    }
+}
+
+void CPlayerInstance::HandleFramePtsJump(double currentPts)
+{
+    if (!m_lastFramePts.has_value() || !m_lastFrameInterval.has_value())
+        return;
+
+    const double diff = currentPts - m_lastFramePts.value();
+
+    // Check for abnormal pts jumps and reset the master clock if necessary
+    if (diff < 0 || diff > m_lastFrameInterval.value() * PTS_JUMP_THRESHOLD_MULTIPLIER)
+    {
+        std::wstring str = std::format(L"Resetting master clock, last frame pts: {}, new frame pts: {}", m_lastFramePts.value(), currentPts);
+        OutputDebugString(str.c_str());
+        m_playbackEngine->UpdateMasterClock(currentPts);
+        m_lastFrameInterval.reset();
     }
 }
 

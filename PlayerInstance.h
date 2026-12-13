@@ -47,6 +47,7 @@ public:
 private:
     void RenderThread();
     void ProcessVideoFrames();
+    void HandleFramePtsJump(double currentPts);
     DWORD CalculateNextWakeUpTimeout() const;
     void ProcessPendingCommands();
 
@@ -68,4 +69,5 @@ private:
     std::unique_ptr<CPlaybackEngine> m_playbackEngine;
     std::optional<VideoFrame> m_pendingVideoFrame;
     std::optional<double> m_lastFramePts;
+    std::optional<double> m_lastFrameInterval;
 };

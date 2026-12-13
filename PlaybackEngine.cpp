@@ -11,7 +11,6 @@ namespace
     constexpr unsigned int BASE_DELAY_SECONDS = 1;
     constexpr unsigned int MAX_DELAY_SECONDS = 15;
     constexpr unsigned int MAX_RECONNECT_BACKOFF_EXPONENT = 4;
-    constexpr size_t DEFAULT_VIDEO_FRAME_QUEUE_SIZE = 50;
     constexpr double DEFAULT_VIDEO_FRAME_RATE = 1.0 / 30.0;
 }
 
