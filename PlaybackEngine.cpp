@@ -163,6 +163,9 @@ void CPlaybackEngine::SetPlaybackSpeed(long playSpeed)
     if (playSpeed < MIN_PLAYBACK_SPEED || playSpeed > MAX_PLAYBACK_SPEED)
         return;
 
+    const double currentPts = GetMasterClock();
+    UpdateMasterClock(currentPts);
+
     m_playSpeed = playSpeed;
 }
 

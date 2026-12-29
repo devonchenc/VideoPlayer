@@ -132,6 +132,8 @@ HRESULT CPlayerInstance::SetPlaybackSpeed(long playSpeed)
 
 HRESULT CPlayerInstance::PlayLive(long cameraNumber, long playSpeed)
 {
+    m_lastFramePts = std::nullopt;
+
     //const std::string url = "Samples/qable-sample-720p-10s.mp4";
     const std::string url = "Samples/HEVC-4320p-24fps-8bit.mov";
     m_playbackEngine->PlayRecorded(url);
