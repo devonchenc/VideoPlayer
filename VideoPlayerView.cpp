@@ -17,6 +17,17 @@ BEGIN_MESSAGE_MAP(CVideoPlayerView, CView)
 	ON_COMMAND(ID_BUTTON_PLAY, &CVideoPlayerView::OnButtonPlay)
 	ON_COMMAND(ID_BUTTON_PAUSE, &CVideoPlayerView::OnButtonPause)
 	ON_COMMAND(ID_BUTTON_STOP, &CVideoPlayerView::OnButtonStop)
+	ON_COMMAND(ID_PLAYBACKSPEED_50X, &CVideoPlayerView::OnPlaybackspeed50x)
+	ON_COMMAND(ID_PLAYBACKSPEED_20X, &CVideoPlayerView::OnPlaybackspeed20x)
+	ON_COMMAND(ID_PLAYBACKSPEED_10X, &CVideoPlayerView::OnPlaybackspeed10x)
+	ON_COMMAND(ID_PLAYBACKSPEED_5X, &CVideoPlayerView::OnPlaybackspeed5x)
+	ON_COMMAND(ID_PLAYBACKSPEED_2X, &CVideoPlayerView::OnPlaybackspeed2x)
+	ON_COMMAND(ID_PLAYBACKSPEED_NORMAL, &CVideoPlayerView::OnPlaybackspeedNormal)
+	ON_COMMAND(ID_PLAYBACKSPEED_1, &CVideoPlayerView::OnPlaybackspeed1)
+	ON_COMMAND(ID_PLAYBACKSPEED_2, &CVideoPlayerView::OnPlaybackspeed2)
+	ON_COMMAND(ID_PLAYBACKSPEED_3, &CVideoPlayerView::OnPlaybackspeed3)
+	ON_COMMAND(ID_PLAYBACKSPEED_4, &CVideoPlayerView::OnPlaybackspeed4)
+	ON_COMMAND(ID_PLAYBACKSPEED_5, &CVideoPlayerView::OnPlaybackspeed5)
 END_MESSAGE_MAP()
 
 CVideoPlayerView::CVideoPlayerView() noexcept
@@ -148,5 +159,104 @@ void CVideoPlayerView::OnButtonStop()
 	else
 	{
 		m_playbackState = PlaybackState::Stopped;
+	}
+}
+
+void CVideoPlayerView::OnPlaybackspeed50x()
+{
+	HRESULT hr = SetPlaybackSpeed(m_playerInstance, 5);
+	if (FAILED(hr))
+	{
+		AfxMessageBox(_T("Failed to set palyback speed."));
+	}
+}
+
+void CVideoPlayerView::OnPlaybackspeed20x()
+{
+	HRESULT hr = SetPlaybackSpeed(m_playerInstance, 4);
+	if (FAILED(hr))
+	{
+		AfxMessageBox(_T("Failed to set palyback speed."));
+	}
+}
+
+void CVideoPlayerView::OnPlaybackspeed10x()
+{
+	HRESULT hr = SetPlaybackSpeed(m_playerInstance, 3);
+	if (FAILED(hr))
+	{
+		AfxMessageBox(_T("Failed to set palyback speed."));
+	}
+}
+
+void CVideoPlayerView::OnPlaybackspeed5x()
+{
+	HRESULT hr = SetPlaybackSpeed(m_playerInstance, 2);
+	if (FAILED(hr))
+	{
+		AfxMessageBox(_T("Failed to set palyback speed."));
+	}
+}
+
+void CVideoPlayerView::OnPlaybackspeed2x()
+{
+	HRESULT hr = SetPlaybackSpeed(m_playerInstance, 1);
+	if (FAILED(hr))
+	{
+		AfxMessageBox(_T("Failed to set palyback speed."));
+	}
+}
+
+void CVideoPlayerView::OnPlaybackspeedNormal()
+{
+	HRESULT hr = SetPlaybackSpeed(m_playerInstance, 0);
+	if (FAILED(hr))
+	{
+		AfxMessageBox(_T("Failed to set palyback speed."));
+	}
+}
+
+void CVideoPlayerView::OnPlaybackspeed1()
+{
+	HRESULT hr = SetPlaybackSpeed(m_playerInstance, -1);
+	if (FAILED(hr))
+	{
+		AfxMessageBox(_T("Failed to set palyback speed."));
+	}
+}
+
+void CVideoPlayerView::OnPlaybackspeed2()
+{
+	HRESULT hr = SetPlaybackSpeed(m_playerInstance, -2);
+	if (FAILED(hr))
+	{
+		AfxMessageBox(_T("Failed to set palyback speed."));
+	}
+}
+
+void CVideoPlayerView::OnPlaybackspeed3()
+{
+	HRESULT hr = SetPlaybackSpeed(m_playerInstance, -3);
+	if (FAILED(hr))
+	{
+		AfxMessageBox(_T("Failed to set palyback speed."));
+	}
+}
+
+void CVideoPlayerView::OnPlaybackspeed4()
+{
+	HRESULT hr = SetPlaybackSpeed(m_playerInstance, -4);
+	if (FAILED(hr))
+	{
+		AfxMessageBox(_T("Failed to set palyback speed."));
+	}
+}
+
+void CVideoPlayerView::OnPlaybackspeed5()
+{
+	HRESULT hr = SetPlaybackSpeed(m_playerInstance, -5);
+	if (FAILED(hr))
+	{
+		AfxMessageBox(_T("Failed to set palyback speed."));
 	}
 }

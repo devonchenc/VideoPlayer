@@ -80,6 +80,15 @@ public:
         return player->GetWindowPos(windowPos);
     }
 
+    HRESULT SetPlaybackSpeed(long playerInstance, long playSpeed)
+    {
+        std::shared_ptr<CPlayerInstance> player = GetPlayer(playerInstance);
+        if (!player)
+            return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+
+        return player->SetPlaybackSpeed(playSpeed);
+    }
+
     HRESULT PlayLive(long playerInstance, long cameraNumber, long playSpeed)
     {
         std::shared_ptr<CPlayerInstance> player = GetPlayer(playerInstance);

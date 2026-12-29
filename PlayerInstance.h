@@ -39,6 +39,7 @@ public:
     HRESULT Initialize(HWND parentWnd);
     HRESULT SetWindowPos(RECT newWindowPos);
     HRESULT GetWindowPos(RECT* windowPos);
+    HRESULT SetPlaybackSpeed(long playSpeed);
     HRESULT PlayLive(long cameraNumber, long playSpeed);
     HRESULT PlayStop();
     HRESULT PlayPause();

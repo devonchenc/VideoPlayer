@@ -60,6 +60,7 @@ public:
     void PlayStop();
     void PlayPause();
     void PlayResume();
+    void SetPlaybackSpeed(long playSpeed);
 
     bool TryGetVideoFrame(VideoFrame& frame);
     double GetMasterClock() const;
@@ -133,6 +134,7 @@ private:
     PlayerConfig m_config;
 
     std::string m_url;
+    std::atomic<long> m_playSpeed{ 0 };
     StreamType m_streamType{ StreamType::Live };
     std::atomic<PlaybackState> m_playbackState{ PlaybackState::Stopped };
 

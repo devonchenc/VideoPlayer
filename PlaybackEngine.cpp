@@ -1,6 +1,7 @@
 #include "PlaybackEngine.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <libavutil/hwcontext_d3d11va.h>
@@ -12,6 +13,8 @@ namespace
     constexpr unsigned int MAX_DELAY_SECONDS = 15;
     constexpr unsigned int MAX_RECONNECT_BACKOFF_EXPONENT = 4;
     constexpr double DEFAULT_VIDEO_FRAME_RATE = 1.0 / 30.0;
+    constexpr long MIN_PLAYBACK_SPEED = -5;
+    constexpr long MAX_PLAYBACK_SPEED = 5;
 }
 
 CPlaybackEngine::CPlaybackEngine()
@@ -153,6 +156,14 @@ void CPlaybackEngine::PlayResume()
 
     m_playbackState = PlaybackState::Playing;
     SetEvent(m_stateChangedEvent.get());
+}
+
+void CPlaybackEngine::SetPlaybackSpeed(long playSpeed)
+{
+    if (playSpeed < MIN_PLAYBACK_SPEED || playSpeed > MAX_PLAYBACK_SPEED)
+        return;
+
+    m_playSpeed = playSpeed;
 }
 
 void CPlaybackEngine::StartThreads()
@@ -817,7 +828,9 @@ double CPlaybackEngine::GetMasterClock() const
 
     const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - m_videoClockBaseTime).count();
 
-    return m_videoClockBasePts + elapsed;
+    const std::array<double, MAX_PLAYBACK_SPEED - MIN_PLAYBACK_SPEED + 1> playbackRates = { 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0 };
+
+    return m_videoClockBasePts + elapsed * playbackRates[m_playSpeed - MIN_PLAYBACK_SPEED];
 }
 
 void CPlaybackEngine::PauseMasterClock()

@@ -38,6 +38,17 @@ protected:
 	afx_msg void OnButtonPlay();
 	afx_msg void OnButtonPause();
 	afx_msg void OnButtonStop();
+	afx_msg void OnPlaybackspeed50x();
+	afx_msg void OnPlaybackspeed20x();
+	afx_msg void OnPlaybackspeed10x();
+	afx_msg void OnPlaybackspeed5x();
+	afx_msg void OnPlaybackspeed2x();
+	afx_msg void OnPlaybackspeedNormal();
+	afx_msg void OnPlaybackspeed1();
+	afx_msg void OnPlaybackspeed2();
+	afx_msg void OnPlaybackspeed3();
+	afx_msg void OnPlaybackspeed4();
+	afx_msg void OnPlaybackspeed5();
 	DECLARE_MESSAGE_MAP()
 
 private:

@@ -28,6 +28,11 @@ HRESULT GetPlayerWindowPos(long playerInstance, RECT* windowPos)
     return CPlayerManager::Instance().GetPlayerWindowPos(playerInstance, windowPos);
 }
 
+HRESULT SetPlaybackSpeed(long playerInstance, long playSpeed)
+{
+    return CPlayerManager::Instance().SetPlaybackSpeed(playerInstance, playSpeed);
+}
+
 HRESULT PlayLive(long playerInstance, long cameraNumber, long playSpeed)
 {
     return CPlayerManager::Instance().PlayLive(playerInstance, cameraNumber, playSpeed);

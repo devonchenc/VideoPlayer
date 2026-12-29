@@ -123,6 +123,13 @@ HRESULT CPlayerInstance::GetWindowPos(RECT* windowPos)
     return S_OK;
 }
 
+HRESULT CPlayerInstance::SetPlaybackSpeed(long playSpeed)
+{
+    m_playbackEngine->SetPlaybackSpeed(playSpeed);
+
+    return S_OK;
+}
+
 HRESULT CPlayerInstance::PlayLive(long cameraNumber, long playSpeed)
 {
     //const std::string url = "Samples/qable-sample-720p-10s.mp4";
@@ -288,7 +295,7 @@ void CPlayerInstance::HandleFramePtsJump(double currentPts)
     // Check for abnormal pts jumps and reset the master clock if necessary
     if (diff < 0 || diff > m_lastFrameInterval.value() * PTS_JUMP_THRESHOLD_MULTIPLIER)
     {
-        std::wstring str = std::format(L"Resetting master clock, last frame pts: {}, new frame pts: {}", m_lastFramePts.value(), currentPts);
+        std::wstring str = std::format(L"Resetting master clock, last frame pts: {}, new frame pts: {}\n", m_lastFramePts.value(), currentPts);
         OutputDebugString(str.c_str());
         m_playbackEngine->UpdateMasterClock(currentPts);
         m_lastFrameInterval.reset();
