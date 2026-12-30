@@ -58,6 +58,7 @@ public:
     void Shutdown();
     bool PlayLive(const std::string& url);
     bool PlayRecorded(const std::string& url);
+    bool PlayFile(const std::string& url);
     void PlayStop();
     void PlayPause();
     void PlayResume();

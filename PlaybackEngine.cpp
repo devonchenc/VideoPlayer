@@ -121,6 +121,26 @@ bool CPlaybackEngine::PlayRecorded(const std::string& url)
     return true;
 }
 
+bool CPlaybackEngine::PlayFile(const std::string& url)
+{
+    if (!Initialize())
+        return false;
+
+    {
+        std::lock_guard lock(m_membersMutex);
+
+        m_url = url;
+        m_streamType = StreamType::File;
+        m_playbackState = PlaybackState::Playing;
+    }
+
+    SetEvent(m_stateChangedEvent.get());
+
+    StartThreads();
+
+    return true;
+}
+
 void CPlaybackEngine::PlayStop()
 {
     m_playbackState = PlaybackState::Stopped;
@@ -249,7 +269,7 @@ SessionResult CPlaybackEngine::RunSession(std::stop_token stopToken)
 
     while (!stopToken.stop_requested())
     {
-        if (m_pauseRequested)
+        if (m_pauseRequested.exchange(false))
         {
             const int pauseResult = av_read_pause(m_formatContext.get());
             if (pauseResult < 0)
@@ -258,7 +278,6 @@ SessionResult CPlaybackEngine::RunSession(std::stop_token stopToken)
                 return SessionResult::ConnectionLost;
             }
 
-            m_pauseRequested = false;
             PauseMasterClock();
             m_playbackState = PlaybackState::Paused;
             SetEvent(m_stateChangedEvent.get());

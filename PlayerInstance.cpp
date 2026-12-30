@@ -136,7 +136,7 @@ HRESULT CPlayerInstance::PlayLive(long cameraNumber, long playSpeed)
 
     //const std::string url = "Samples/qable-sample-720p-10s.mp4";
     const std::string url = "Samples/HEVC-4320p-24fps-8bit.mov";
-    m_playbackEngine->PlayRecorded(url);
+    m_playbackEngine->PlayFile(url);
     //const std::string url = "rtsp://127.0.0.1:8554/test";
     //m_playbackEngine->PlayLive(url);
 

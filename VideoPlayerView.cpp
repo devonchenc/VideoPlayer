@@ -14,6 +14,7 @@ IMPLEMENT_DYNCREATE(CVideoPlayerView, CView)
 BEGIN_MESSAGE_MAP(CVideoPlayerView, CView)
 	ON_WM_CREATE()
 	ON_WM_SIZE()
+	ON_WM_KEYDOWN()
 	ON_COMMAND(ID_BUTTON_PLAY, &CVideoPlayerView::OnButtonPlay)
 	ON_COMMAND(ID_BUTTON_PAUSE, &CVideoPlayerView::OnButtonPause)
 	ON_COMMAND(ID_BUTTON_STOP, &CVideoPlayerView::OnButtonStop)
@@ -103,6 +104,23 @@ void CVideoPlayerView::OnSize(UINT nType, int cx, int cy)
 	{
 		AfxMessageBox(_T("Failed to set player window position."));
     }
+}
+
+void CVideoPlayerView::OnKeyDown(UINT nChar, UINT nRepCnt, UINT nFlags)
+{
+	if (nChar == VK_SPACE)
+	{
+		if (m_playbackState == PlaybackState::Playing)
+		{
+			OnButtonPause();
+		}
+		else
+		{
+			OnButtonPlay();
+		}
+	}
+
+	CView::OnKeyDown(nChar, nRepCnt, nFlags);
 }
 
 void CVideoPlayerView::OnButtonPlay()
