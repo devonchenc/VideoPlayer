@@ -259,8 +259,7 @@ HRESULT CD3D12Renderer::UploadSoftwareFrame(const AVFrame* frame)
         }
     }
 
-    AVHWFramesContext* framesContext = reinterpret_cast<AVHWFramesContext*>(frame->hw_frames_ctx->data);
-    AVPixelFormat pixelFormat = framesContext->sw_format;
+    AVPixelFormat pixelFormat = static_cast<AVPixelFormat>(frame->format);
     hr = UpdateColorConversionConstants(backBufferIndex, frame->colorspace, frame->color_range, frame->color_trc, pixelFormat, 0);
     if (FAILED(hr))
         return hr;
@@ -271,7 +270,7 @@ HRESULT CD3D12Renderer::UploadSoftwareFrame(const AVFrame* frame)
 
 HRESULT CD3D12Renderer::PrepareD3D11Frame(const AVFrame* frame)
 {
-    if (!frame || frame->format != AV_PIX_FMT_D3D11)
+    if (!frame || frame->format != AV_PIX_FMT_D3D11 || !frame->hw_frames_ctx)
         return E_INVALIDARG;
 
     ID3D11Texture2D* texture = reinterpret_cast<ID3D11Texture2D*>(frame->data[0]);
@@ -338,7 +337,7 @@ HRESULT CD3D12Renderer::OpenSharedTexture(ID3D11Texture2D* texture, FrameContext
 
 HRESULT CD3D12Renderer::PrepareD3D12Frame(const AVFrame* frame)
 {
-    if (!frame || frame->format != AV_PIX_FMT_D3D12)
+    if (!frame || frame->format != AV_PIX_FMT_D3D12 || !frame->hw_frames_ctx)
         return E_INVALIDARG;
 
     AVD3D12VAFrame* hwFrame = reinterpret_cast<AVD3D12VAFrame*>(frame->data[0]);

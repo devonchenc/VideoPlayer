@@ -169,6 +169,16 @@ void CPlaybackEngine::SetPlaybackSpeed(long playSpeed)
     m_playSpeed = playSpeed;
 }
 
+double CPlaybackEngine::GetPlaybackSpeedFactor() const
+{
+    constexpr std::array<double, MAX_PLAYBACK_SPEED - MIN_PLAYBACK_SPEED + 1> playbackRates =
+    {
+        0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0
+    };
+
+    return playbackRates[m_playSpeed - MIN_PLAYBACK_SPEED];
+}
+
 void CPlaybackEngine::StartThreads()
 {
     m_stopSource = std::stop_source{};
@@ -831,9 +841,7 @@ double CPlaybackEngine::GetMasterClock() const
 
     const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - m_videoClockBaseTime).count();
 
-    const std::array<double, MAX_PLAYBACK_SPEED - MIN_PLAYBACK_SPEED + 1> playbackRates = { 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0 };
-
-    return m_videoClockBasePts + elapsed * playbackRates[m_playSpeed - MIN_PLAYBACK_SPEED];
+    return m_videoClockBasePts + elapsed * GetPlaybackSpeedFactor();
 }
 
 void CPlaybackEngine::PauseMasterClock()

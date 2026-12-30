@@ -61,6 +61,7 @@ public:
     void PlayPause();
     void PlayResume();
     void SetPlaybackSpeed(long playSpeed);
+    double GetPlaybackSpeedFactor() const;
 
     bool TryGetVideoFrame(VideoFrame& frame);
     double GetMasterClock() const;
