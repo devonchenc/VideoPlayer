@@ -17,7 +17,8 @@
 enum class StreamType
 {
     Live,
-    Recorded
+    Recorded,
+    File
 };
 
 enum class PlaybackState
@@ -76,6 +77,7 @@ private:
     SessionResult RunSession(std::stop_token stopToken);
     void CleanupSession();
     bool WaitForReconnect(std::stop_token stopToken, std::uint32_t attempt);
+    bool WaitForResume(std::stop_token stopToken);
     void VideoDecodeThread(std::stop_token stopToken);
     bool OpenInputStream(const std::string& url);
     bool OpenVideoDecoder();
@@ -119,6 +121,10 @@ private:
     std::stop_source m_stopSource;
     std::condition_variable_any m_reconnectCondition;
     std::mutex m_reconnectMutex;
+    std::condition_variable_any m_pauseCondition;
+    std::mutex m_pauseMutex;
+    std::atomic<bool> m_pauseRequested{ false };
+    bool m_resumeRequested{ false };
 
     // Video decoder thread only
     double m_videoNextPts{ 0.0 };

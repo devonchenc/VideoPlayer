@@ -133,6 +133,11 @@ void CPlaybackEngine::PlayPause()
     {
         m_videoFrameQueue.SetDropOldestWhenFull(true);
     }
+    else if (m_streamType == StreamType::Recorded)
+    {
+        m_pauseRequested = true;
+        return;
+    }
     else
     {
         PauseMasterClock();
@@ -148,6 +153,17 @@ void CPlaybackEngine::PlayResume()
     {
         m_videoFrameQueue.Clear();
         m_videoFrameQueue.SetDropOldestWhenFull(false);
+    }
+    else if (m_streamType == StreamType::Recorded)
+    {
+        {
+            std::lock_guard lock(m_pauseMutex);
+            m_resumeRequested = true;
+        }
+
+        m_pauseCondition.notify_all();
+
+        return;
     }
     else
     {
@@ -233,6 +249,35 @@ SessionResult CPlaybackEngine::RunSession(std::stop_token stopToken)
 
     while (!stopToken.stop_requested())
     {
+        if (m_pauseRequested)
+        {
+            const int pauseResult = av_read_pause(m_formatContext.get());
+            if (pauseResult < 0)
+            {
+                LogFFmpegError("av_read_pause", pauseResult);
+                return SessionResult::ConnectionLost;
+            }
+
+            m_pauseRequested = false;
+            PauseMasterClock();
+            m_playbackState = PlaybackState::Paused;
+            SetEvent(m_stateChangedEvent.get());
+
+            if (!WaitForResume(stopToken))
+                return SessionResult::Stopped;
+
+            const int resumeResult = av_read_play(m_formatContext.get());
+            if (resumeResult < 0)
+            {
+                LogFFmpegError("av_read_play", resumeResult);
+                return SessionResult::ConnectionLost;
+            }
+
+            ResumeMasterClock();
+            m_playbackState = PlaybackState::Playing;
+            SetEvent(m_stateChangedEvent.get());
+        }
+
         PacketPtr packet(av_packet_alloc());
         if (!packet)
             return SessionResult::InitializationFailed;
@@ -244,7 +289,9 @@ SessionResult CPlaybackEngine::RunSession(std::stop_token stopToken)
             if (stopToken.stop_requested())
                 return SessionResult::Stopped;
 
-            if (result == AVERROR_EOF)
+            if (result == AVERROR_EXIT && m_pauseRequested)
+                continue;
+            else if (result == AVERROR_EOF)
             {
                 return (m_streamType == StreamType::Live) ? SessionResult::ConnectionLost : SessionResult::EndOfStream;
             }
@@ -254,6 +301,9 @@ SessionResult CPlaybackEngine::RunSession(std::stop_token stopToken)
                 return SessionResult::ConnectionLost;
             }
         }
+
+        if (m_pauseRequested)
+            continue;
 
         if (packet->stream_index == m_videoStreamIndex)
         {
@@ -307,6 +357,20 @@ bool CPlaybackEngine::WaitForReconnect(std::stop_token stopToken, std::uint32_t 
     return !stopToken.stop_requested();
 }
 
+bool CPlaybackEngine::WaitForResume(std::stop_token stopToken)
+{
+    std::unique_lock lock(m_pauseMutex);
+
+    const bool resumed = m_pauseCondition.wait(lock, stopToken, [this]() { return m_resumeRequested; });
+
+    if (!resumed || stopToken.stop_requested())
+        return false;
+
+    m_resumeRequested = false;
+
+    return true;
+}
+
 void CPlaybackEngine::VideoDecodeThread(std::stop_token stopToken)
 {
     PacketPtr packet;
@@ -337,7 +401,7 @@ bool CPlaybackEngine::OpenInputStream(const std::string& url)
     }
 
     rawFormat->interrupt_callback.callback = &CPlaybackEngine::InterruptCallback;
-    rawFormat->interrupt_callback.opaque = &m_stopSource;
+    rawFormat->interrupt_callback.opaque = this;
 
     AVDictionary* options = nullptr;
     av_dict_set(&options, "rtsp_transport", "tcp", 0);
@@ -644,8 +708,8 @@ bool CPlaybackEngine::FallbackToSoftwareDecoder()
     if (!opaque)
         return 0;
 
-    std::stop_source* token = static_cast<std::stop_source*>(opaque);
-    return token->stop_requested() ? 1 : 0;
+    CPlaybackEngine* engine = static_cast<CPlaybackEngine*>(opaque);
+    return engine->m_stopSource.stop_requested() || engine->m_pauseRequested;
 }
 
 /* static */ void CPlaybackEngine::LogFFmpegError(const char* operation, int error)
