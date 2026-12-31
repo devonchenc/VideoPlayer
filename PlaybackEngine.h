@@ -57,7 +57,7 @@ public:
     bool Initialize();
     void Shutdown();
     bool PlayLive(const std::string& url);
-    bool PlayRecorded(const std::string& url);
+    bool PlayRecorded(const std::string& url, std::chrono::duration<double> recordedDuration);
     bool PlayFile(const std::string& url);
     void PlayStop();
     void PlayPause();
@@ -144,6 +144,7 @@ private:
     std::string m_url;
     std::atomic<long> m_playSpeed{ 0 };
     StreamType m_streamType{ StreamType::Live };
+    std::chrono::duration<double> m_recordedDuration{ 0 };
     std::atomic<PlaybackState> m_playbackState{ PlaybackState::Stopped };
 
     bool m_d3d11vaEnabled{ false };

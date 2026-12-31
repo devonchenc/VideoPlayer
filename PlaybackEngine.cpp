@@ -12,7 +12,9 @@ namespace
     constexpr unsigned int BASE_DELAY_SECONDS = 1;
     constexpr unsigned int MAX_DELAY_SECONDS = 15;
     constexpr unsigned int MAX_RECONNECT_BACKOFF_EXPONENT = 4;
-    constexpr double DEFAULT_VIDEO_FRAME_RATE = 1.0 / 30.0;
+    constexpr double DEFAULT_VIDEO_FRAME_RATE = 30.0;
+    constexpr double DEFAULT_VIDEO_FRAME_DURATION = 1.0 / DEFAULT_VIDEO_FRAME_RATE;
+    constexpr std::chrono::duration<double> END_OF_STREAM_THRESHOLD_SECONDS{ 1.0 };
     constexpr long MIN_PLAYBACK_SPEED = -5;
     constexpr long MAX_PLAYBACK_SPEED = 5;
 }
@@ -101,7 +103,7 @@ bool CPlaybackEngine::PlayLive(const std::string& url)
     return true;
 }
 
-bool CPlaybackEngine::PlayRecorded(const std::string& url)
+bool CPlaybackEngine::PlayRecorded(const std::string& url, std::chrono::duration<double> recordedDuration)
 {
     if (!Initialize())
         return false;
@@ -111,6 +113,7 @@ bool CPlaybackEngine::PlayRecorded(const std::string& url)
 
         m_url = url;
         m_streamType = StreamType::Recorded;
+        m_recordedDuration = recordedDuration;
         m_playbackState = PlaybackState::Playing;
     }
 
@@ -313,6 +316,13 @@ SessionResult CPlaybackEngine::RunSession(std::stop_token stopToken)
             else if (result == AVERROR_EOF)
             {
                 return (m_streamType == StreamType::Live) ? SessionResult::ConnectionLost : SessionResult::EndOfStream;
+            }
+            else if (result == AVERROR(ETIMEDOUT) && m_streamType == StreamType::Recorded)
+            {
+                // For recorded playback, read timeout near the expected end is treated as EndOfStream, otherwise it is treated as ConnectionLost
+                const std::chrono::duration<double> ptsElapsed(m_videoNextPts - m_videoClockBasePts);
+
+                return (m_recordedDuration - ptsElapsed < END_OF_STREAM_THRESHOLD_SECONDS) ? SessionResult::EndOfStream : SessionResult::ConnectionLost;
             }
             else
             {
@@ -807,7 +817,7 @@ bool CPlaybackEngine::ReceiveVideoFrames(std::stop_token stopToken, int* receive
         double pts = NormalizeTimestamp(m_decodedFrame->best_effort_timestamp, m_videoAVStream->time_base);
         const AVRational frameRate = av_guess_frame_rate(m_formatContext.get(), m_videoAVStream, m_decodedFrame.get());
 
-        double frameDuration = DEFAULT_VIDEO_FRAME_RATE;
+        double frameDuration = DEFAULT_VIDEO_FRAME_DURATION;
         if (frameRate.num > 0 && frameRate.den > 0)
             frameDuration = av_q2d(av_inv_q(frameRate));
 
